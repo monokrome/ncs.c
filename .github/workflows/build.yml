@@ -14,30 +14,68 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Linux x64
           - os: ubuntu-latest
             artifact_name: ncs-linux-x64
             exe_name: ncs
             lib_name: libncs.a
-          - os: macos-latest
+            arch: x64
+
+          # Linux ARM64
+          - os: ubuntu-latest
+            artifact_name: ncs-linux-arm64
+            exe_name: ncs
+            lib_name: libncs.a
+            arch: arm64
+
+          # macOS x64 (Intel)
+          - os: macos-13
             artifact_name: ncs-macos-x64
             exe_name: ncs
             lib_name: libncs.a
+            arch: x64
+
+          # macOS ARM64 (Apple Silicon)
+          - os: macos-14
+            artifact_name: ncs-macos-arm64
+            exe_name: ncs
+            lib_name: libncs.a
+            arch: arm64
+
+          # Windows x64
           - os: windows-latest
             artifact_name: ncs-windows-x64.exe
             exe_name: ncs.exe
             lib_name: ncs.lib
+            arch: x64
 
     runs-on: ${{ matrix.os }}
 
     steps:
     - uses: actions/checkout@v4
 
-    - name: Build with Make (Unix)
-      if: runner.os != 'Windows'
+    # Install ARM64 cross-compilation tools (Linux ARM64 only)
+    - name: Install ARM64 toolchain
+      if: matrix.arch == 'arm64' && runner.os == 'Linux'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y gcc-aarch64-linux-gnu
+
+    # Build with Make (Unix native builds)
+    - name: Build with Make (Unix x64/macOS ARM64)
+      if: runner.os != 'Windows' && matrix.arch != 'arm64' || (runner.os == 'macOS' && matrix.arch == 'arm64')
       run: |
         make clean
         make
 
+    # Cross-compile for Linux ARM64
+    - name: Cross-compile for ARM64
+      if: matrix.arch == 'arm64' && runner.os == 'Linux'
+      run: |
+        make clean
+        CC=aarch64-linux-gnu-gcc make
+
+    # Windows build
     - name: Setup MSVC (Windows)
       if: runner.os == 'Windows'
       uses: ilammy/msvc-dev-cmd@v1
@@ -50,10 +88,12 @@ jobs:
         cmake .. -DCMAKE_BUILD_TYPE=Release
         cmake --build . --config Release
 
-    - name: Verify build (Unix)
-      if: runner.os != 'Windows'
+    # Verify builds (native only, skip ARM64 cross-compile)
+    - name: Verify build (Unix native)
+      if: runner.os != 'Windows' && (matrix.arch == 'x64' || (runner.os == 'macOS' && matrix.arch == 'arm64'))
       run: |
         ls -lh ncs
+        file ncs
         ./ncs --help || echo "Binary built but help failed"
 
     - name: Verify build (Windows)
@@ -63,6 +103,7 @@ jobs:
         build\Release\ncs.exe --help || echo "Binary built but help failed"
       shell: cmd
 
+    # Package artifacts
     - name: Package artifacts (Unix)
       if: runner.os != 'Windows'
       run: |
@@ -117,7 +158,9 @@ jobs:
       with:
         files: |
           artifacts/ncs-linux-x64/*.tar.gz
+          artifacts/ncs-linux-arm64/*.tar.gz
           artifacts/ncs-macos-x64/*.tar.gz
+          artifacts/ncs-macos-arm64/*.tar.gz
           artifacts/ncs-windows-x64.exe/*.tar.gz
         draft: false
         prerelease: false
