@@ -19,9 +19,11 @@ Minimal C implementation for parsing Borderlands 4 NCS (Nexus Config Store) file
 ### Download Pre-built Binaries
 
 Download from [Releases](https://github.com/monokrome/ncs.c/releases) for your platform:
-- `ncs-linux-x64.tar.gz`
-- `ncs-macos-x64.tar.gz`
-- `ncs-windows-x64.tar.gz`
+- `ncs-linux-x64.tar.gz` - Linux x86-64
+- `ncs-linux-arm64.tar.gz` - Linux ARM64 (Raspberry Pi 4/5, AWS Graviton, etc.)
+- `ncs-macos-x64.tar.gz` - macOS Intel
+- `ncs-macos-arm64.tar.gz` - macOS Apple Silicon (M1/M2/M3/M4)
+- `ncs-windows-x64.tar.gz` - Windows x64
 
 ### Build from Source
 
