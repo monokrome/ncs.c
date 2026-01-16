@@ -18,7 +18,9 @@ const char* ncs_get_field_name(const ncs_file_t *ncs, uint32_t hash) {
     if (ncs && ncs->lookup_table.count > 0) {
         size_t table_index;
         if (ncs_lookup_field_hash(ncs, hash, &table_index) == 0) {
-            /* Found in lookup table - use formula: string_index = table_index × 578 */
+            /* Found in lookup table - use formula: string_index = table_index × 578
+             * Verified with hash 0x69035000 → table[4] → string[2312] = "basetype"
+             */
             size_t string_index = table_index * 578;
 
             if (string_index < ncs->strings.count &&

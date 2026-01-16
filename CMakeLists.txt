@@ -65,6 +65,14 @@ target_link_libraries(dump_lookup_table ncs)
 add_executable(verify_formula src/verify_formula.c)
 target_link_libraries(verify_formula ncs)
 
+# Formula variant analyzer
+add_executable(analyze_formula_variants src/analyze_formula_variants.c)
+target_link_libraries(analyze_formula_variants ncs)
+
+# String index checker
+add_executable(check_string_index src/check_string_index.c)
+target_link_libraries(check_string_index ncs)
+
 # Installation
 install(TARGETS ncs-cli test_tag_x ncs_analyze_dir
         RUNTIME DESTINATION bin)
