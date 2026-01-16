@@ -11,3 +11,6 @@
 # Non-git hidden file patterns
 .*
 !.git*
+ncs
+ncs_analyze_dir
+test_tag_x
