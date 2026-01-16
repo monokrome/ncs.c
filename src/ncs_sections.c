@@ -1,0 +1,225 @@
+#include "ncs.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+
+/* Parse dependencies section (inv files only) */
+int ncs_parse_dependencies(ncs_file_t *ncs) {
+    if (!ncs || !ncs->data) return -1;
+
+    /* Dependencies only exist in inv format */
+    if (strcmp(ncs->header.type_name, "inv") != 0) {
+        ncs->deps.count = 0;
+        return 0;
+    }
+
+    uint8_t *data = ncs->data;
+    size_t pos = ncs->header.type_offset + strlen(ncs->header.type_name) + 1;
+
+    ncs->deps.start_offset = pos;
+
+    /* Count dependencies - they end before the format marker */
+    size_t dep_count = 0;
+    size_t check_pos = pos;
+
+    /* Scan until we find the format marker pattern */
+    while (check_pos < ncs->header.marker.offset) {
+        if (data[check_pos] == 0) {
+            check_pos++;
+            continue;
+        }
+
+        /* Find end of this string */
+        size_t end = check_pos;
+        while (end < ncs->header.marker.offset && data[end] != 0) {
+            end++;
+        }
+
+        if (end > check_pos) {
+            dep_count++;
+        }
+
+        check_pos = end + 1;
+    }
+
+    /* Allocate space for dependencies */
+    ncs->deps.deps = calloc(dep_count, sizeof(char *));
+    if (!ncs->deps.deps) return -1;
+
+    /* Extract dependencies */
+    size_t idx = 0;
+    pos = ncs->deps.start_offset;
+
+    while (pos < ncs->header.marker.offset && idx < dep_count) {
+        if (data[pos] == 0) {
+            pos++;
+            continue;
+        }
+
+        size_t end = pos;
+        while (end < ncs->header.marker.offset && data[end] != 0) {
+            end++;
+        }
+
+        if (end > pos) {
+            size_t len = end - pos;
+            ncs->deps.deps[idx] = malloc(len + 1);
+            if (!ncs->deps.deps[idx]) return -1;
+            memcpy(ncs->deps.deps[idx], data + pos, len);
+            ncs->deps.deps[idx][len] = '\0';
+            idx++;
+        }
+
+        pos = end + 1;
+    }
+
+    ncs->deps.count = idx;
+    ncs->deps.end_offset = pos;
+
+    return 0;
+}
+
+/* Parse format marker bytes */
+int ncs_parse_format_marker(ncs_file_t *ncs) {
+    if (!ncs || !ncs->data || !ncs->header.format_code) {
+        return -1;
+    }
+
+    uint8_t *data = ncs->data;
+
+    /* Search backwards from format code to find marker */
+    size_t search_start = ncs->header.format_offset > 10 ?
+                          ncs->header.format_offset - 10 : 0;
+
+    for (size_t i = search_start; i < ncs->header.format_offset; i++) {
+        /* Look for pattern: [XX YY 00] just before format code */
+        if (i + 3 <= ncs->header.format_offset &&
+            (data[i] == 0x09 || data[i] == 0x05) &&
+            data[i + 2] == 0x00) {
+
+            /* Check if this is right before the format code */
+            if (i + 3 == ncs->header.format_offset) {
+                ncs->header.marker.offset = i;
+                ncs->header.marker.marker[0] = data[i];
+                ncs->header.marker.marker[1] = data[i + 1];
+                ncs->header.marker.marker[2] = data[i + 2];
+                return 0;
+            }
+        }
+    }
+
+    /* No marker found */
+    ncs->header.marker.offset = 0;
+    return 0;
+}
+
+/* Parse metadata section between format code and string table */
+int ncs_parse_metadata(ncs_file_t *ncs) {
+    if (!ncs || !ncs->data) return -1;
+
+    /* Metadata starts after format code + null terminator */
+    size_t meta_start = ncs->header.format_offset + strlen(ncs->header.format_code);
+    if (ncs->data[meta_start] == 0) meta_start++;
+
+    size_t meta_end = ncs->header.string_table_offset;
+
+    if (meta_end <= meta_start) {
+        ncs->header.metadata.size = 0;
+        return 0;
+    }
+
+    size_t meta_size = meta_end - meta_start;
+
+    ncs->header.metadata.offset = meta_start;
+    ncs->header.metadata.size = meta_size;
+    ncs->header.metadata.data = malloc(meta_size);
+
+    if (!ncs->header.metadata.data) return -1;
+
+    memcpy(ncs->header.metadata.data, ncs->data + meta_start, meta_size);
+
+    return 0;
+}
+
+/* Check if a byte is a valid tag for the format */
+int ncs_is_valid_tag(uint8_t byte, const char *format_code) {
+    if (!format_code) return 0;
+
+    for (const char *p = format_code; *p; p++) {
+        if (byte == (uint8_t)*p) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Get tag name string */
+const char *ncs_tag_name(ncs_tag_type_t tag) {
+    switch (tag) {
+        case TAG_A: return "TAG_A (string ref)";
+        case TAG_B: return "TAG_B (u32/bool)";
+        case TAG_C: return "TAG_C (u32/f32)";
+        case TAG_E: return "TAG_E (list)";
+        case TAG_F: return "TAG_F (field/serial)";
+        case TAG_H: return "TAG_H (header)";
+        case TAG_I: return "TAG_I (index/id)";
+        case TAG_J: return "TAG_J (junction)";
+        case TAG_L: return "TAG_L (list end)";
+        case TAG_X: return "TAG_X (variable data)";
+        default: return "UNKNOWN";
+    }
+}
+
+/* Parse binary section tags */
+int ncs_parse_binary(ncs_file_t *ncs) {
+    if (!ncs || !ncs->data || ncs->header.binary_offset == 0) {
+        return -1;
+    }
+
+    ncs->binary.offset = ncs->header.binary_offset;
+    ncs->binary.size = ncs->size - ncs->header.binary_offset;
+
+    /* Parse lookup table (if present) at start of binary section */
+    ncs_parse_lookup_table(ncs);
+
+    /* Allocate initial tag array */
+    size_t capacity = 10000;
+    ncs->binary.tags = calloc(capacity, sizeof(ncs_tag_t));
+    if (!ncs->binary.tags) return -1;
+
+    uint8_t *data = ncs->data;
+    size_t pos = ncs->header.binary_offset;
+    size_t tag_count = 0;
+
+    /* Scan binary section for tags */
+    while (pos < ncs->size) {
+        uint8_t byte = data[pos];
+
+        /* Check if this byte is a valid tag */
+        if (ncs_is_valid_tag(byte, ncs->header.format_code)) {
+            /* Reallocate if needed */
+            if (tag_count >= capacity) {
+                capacity *= 2;
+                ncs_tag_t *new_tags = realloc(ncs->binary.tags,
+                                              capacity * sizeof(ncs_tag_t));
+                if (!new_tags) return -1;
+                ncs->binary.tags = new_tags;
+            }
+
+            /* Record tag */
+            ncs->binary.tags[tag_count].type = (ncs_tag_type_t)byte;
+            ncs->binary.tags[tag_count].offset = pos;
+            ncs->binary.tags[tag_count].data_offset = pos + 1;
+            ncs->binary.tags[tag_count].value = 0;
+
+            tag_count++;
+        }
+
+        pos++;
+    }
+
+    ncs->binary.tag_count = tag_count;
+
+    return 0;
+}

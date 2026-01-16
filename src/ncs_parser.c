@@ -1,0 +1,319 @@
+#include "ncs.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+
+int ncs_parse_header(ncs_file_t *ncs) {
+    if (!ncs || !ncs->data || ncs->size < 32) {
+        fprintf(stderr, "Invalid NCS file or too small\n");
+        return -1;
+    }
+
+    uint8_t *data = ncs->data;
+
+    /* Parse 16-byte header */
+    ncs->header.header1 = *(uint64_t *)(data + 0);
+    ncs->header.header2 = *(uint64_t *)(data + 8);
+
+    /* Find type name (starts at offset 0x10 or 0x11) */
+    size_t pos = 16;
+    if (data[pos] == 0) pos++;  /* Skip null byte if present */
+
+    ncs->header.type_offset = pos;
+
+    /* Find end of type name */
+    size_t type_end = pos;
+    while (type_end < ncs->size && data[type_end] != 0) {
+        type_end++;
+    }
+
+    size_t type_len = type_end - pos;
+    ncs->header.type_name = malloc(type_len + 1);
+    if (!ncs->header.type_name) {
+        return -1;
+    }
+    memcpy(ncs->header.type_name, data + pos, type_len);
+    ncs->header.type_name[type_len] = '\0';
+
+    /* For inv format, we have dependencies first, then format code */
+    /* For itempoollist, format code comes right after type name */
+
+    /* Skip dependencies for inv format */
+    pos = type_end + 1;
+
+    /* Search for known format codes directly */
+    const char *known_formats[] = {
+        "abcefhijl", "abcefhij", "abcefij", "abcehijl", "abchjl",
+        "abefhijl", "abefij", "abehijl", "abehij", "abehj", "abeijl", "abeijlm", "abeij", "abej",
+        "abfhij", "abfij", "abfj", "abhij", "abhj", "abij", "abijl",
+        "abjlp", "abjlpe", "abjl", "abjx",
+        NULL
+    };
+
+    for (size_t i = pos; i < ncs->size - 20 && i < pos + 600; i++) {
+        for (int f = 0; known_formats[f] != NULL; f++) {
+            size_t fmt_len = strlen(known_formats[f]);
+            if (i + fmt_len < ncs->size &&
+                memcmp(data + i, known_formats[f], fmt_len) == 0) {
+                /* Verify next byte is null or non-lowercase (end of format) */
+                uint8_t next_byte = data[i + fmt_len];
+                if (next_byte == 0 || !islower(next_byte)) {
+                    /* Found a format code */
+                    ncs->header.format_offset = i;
+                    ncs->header.format_code = malloc(fmt_len + 1);
+                    if (!ncs->header.format_code) {
+                        return -1;
+                    }
+                    memcpy(ncs->header.format_code, data + i, fmt_len);
+                    ncs->header.format_code[fmt_len] = '\0';
+                    /* Skip format code and any following null */
+                    pos = i + fmt_len;
+                    if (data[pos] == 0) pos++;
+                    goto format_found;
+                }
+            }
+        }
+    }
+format_found:
+
+    if (!ncs->header.format_code) {
+        fprintf(stderr, "Failed to find format code\n");
+        return -1;
+    }
+
+    /* Find string table start - look for readable ASCII sequences */
+    /* Skip metadata section after format code (typically 20-40 bytes) */
+    size_t search_start = pos;
+    size_t search_limit = pos + 200;  /* Don't search too far */
+
+    for (size_t i = search_start; i < search_limit && i < ncs->size - 20; i++) {
+        /* Look for start of readable string */
+        if (isalpha(data[i]) || data[i] == '/' || data[i] == '_') {
+            /* Verify it's followed by more printable chars and then null */
+            size_t check = i;
+            int valid_chars = 0;
+
+            while (check < ncs->size && check < i + 100) {
+                if (data[check] == 0) {
+                    /* Found null terminator */
+                    if (valid_chars >= 2) {
+                        /* This looks like a valid string start */
+                        ncs->header.string_table_offset = i;
+                        return 0;
+                    }
+                    break;
+                }
+                if (isprint(data[check])) {
+                    valid_chars++;
+                    check++;
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    /* Fallback - if we didn't find it, use position after format code */
+    if (ncs->header.string_table_offset == 0) {
+        ncs->header.string_table_offset = pos;
+    }
+
+    return 0;
+}
+
+/* Check if a byte sequence looks like binary data (not a string) */
+static int looks_like_binary(const uint8_t *data, size_t len) {
+    if (len < 4) return 0;
+
+    int non_ascii = 0;
+    int control = 0;
+
+    for (size_t i = 0; i < len && i < 32; i++) {
+        if (data[i] < 32 && data[i] != 0) {
+            control++;
+        }
+        if (data[i] > 127) {
+            non_ascii++;
+        }
+    }
+
+    /* If more than 30% non-ASCII or control chars, likely binary */
+    return (non_ascii > len / 3) || (control > len / 4);
+}
+
+int ncs_parse_strings(ncs_file_t *ncs, size_t max_strings) {
+    if (!ncs || !ncs->data) {
+        return -1;
+    }
+
+    size_t pos = ncs->header.string_table_offset;
+    if (pos == 0 || pos >= ncs->size) {
+        fprintf(stderr, "Invalid string table offset\n");
+        return -1;
+    }
+
+    /* Allocate arrays for strings and offsets */
+    size_t capacity = max_strings > 0 ? max_strings : 1000;
+    ncs->strings.strings = calloc(capacity, sizeof(char *));
+    ncs->strings.offsets = calloc(capacity, sizeof(size_t));
+    if (!ncs->strings.strings || !ncs->strings.offsets) {
+        return -1;
+    }
+
+    size_t count = 0;
+    uint8_t *data = ncs->data;
+    int consecutive_binary = 0;
+
+    while (pos < ncs->size && (max_strings == 0 || count < max_strings)) {
+        /* Record offset */
+        ncs->strings.offsets[count] = pos;
+
+        /* Find null terminator */
+        size_t start = pos;
+        while (pos < ncs->size && data[pos] != 0) {
+            pos++;
+        }
+
+        /* Get string length */
+        size_t len = pos - start;
+
+        /* If we have no max_strings, detect binary section */
+        if (max_strings == 0 && len > 0) {
+            if (looks_like_binary(data + start, len)) {
+                consecutive_binary++;
+                if (consecutive_binary > 3) {
+                    /* Hit binary section */
+                    break;
+                }
+            } else {
+                consecutive_binary = 0;
+            }
+        }
+
+        /* Copy string (even if empty) */
+        ncs->strings.strings[count] = malloc(len + 1);
+        if (!ncs->strings.strings[count]) {
+            return -1;
+        }
+
+        if (len > 0) {
+            memcpy(ncs->strings.strings[count], data + start, len);
+        }
+        ncs->strings.strings[count][len] = '\0';
+
+        count++;
+
+        /* Skip null terminator */
+        if (pos < ncs->size) {
+            pos++;
+        }
+
+        /* Reallocate if needed */
+        if (max_strings == 0 && count >= capacity) {
+            capacity *= 2;
+            char **new_strings = realloc(ncs->strings.strings, capacity * sizeof(char *));
+            size_t *new_offsets = realloc(ncs->strings.offsets, capacity * sizeof(size_t));
+            if (!new_strings || !new_offsets) {
+                return -1;
+            }
+            ncs->strings.strings = new_strings;
+            ncs->strings.offsets = new_offsets;
+        }
+    }
+
+    ncs->strings.count = count;
+    ncs->header.binary_offset = pos;
+
+    return 0;
+}
+
+void ncs_print_header(const ncs_file_t *ncs) {
+    if (!ncs) return;
+
+    printf("=== NCS File Header ===\n");
+    printf("File size: %zu bytes (0x%zx)\n", ncs->size, ncs->size);
+    printf("\nHeader values:\n");
+    printf("  Header 1 (0x00-0x07): 0x%016lx (%lu)\n",
+           ncs->header.header1, ncs->header.header1);
+    printf("  Header 2 (0x08-0x0F): 0x%016lx (%lu)\n",
+           ncs->header.header2, ncs->header.header2);
+
+    printf("\nType name: '%s' (offset 0x%zx)\n",
+           ncs->header.type_name, ncs->header.type_offset);
+
+    if (ncs->header.format_code) {
+        printf("Format code: '%s' (offset 0x%zx)\n",
+               ncs->header.format_code, ncs->header.format_offset);
+    }
+
+    printf("String table offset: 0x%zx\n", ncs->header.string_table_offset);
+    printf("Binary section offset: 0x%zx\n", ncs->header.binary_offset);
+
+    if (ncs->header.binary_offset > 0) {
+        size_t binary_size = ncs->size - ncs->header.binary_offset;
+        printf("Binary section size: %zu bytes\n", binary_size);
+    }
+}
+
+void ncs_print_strings(const ncs_file_t *ncs, int show_all) {
+    if (!ncs || !ncs->strings.strings) return;
+
+    printf("\n=== String Table ===\n");
+    printf("String count: %zu\n\n", ncs->strings.count);
+
+    size_t limit = show_all ? ncs->strings.count : 20;
+
+    if (!show_all && ncs->strings.count > 40) {
+        /* Show first 20 */
+        printf("First 20 strings:\n");
+        for (size_t i = 0; i < 20 && i < ncs->strings.count; i++) {
+            const char *str = ncs->strings.strings[i];
+            size_t len = strlen(str);
+            if (len == 0) {
+                printf("  [%5zu] @0x%06zx: (empty)\n",
+                       i, ncs->strings.offsets[i]);
+            } else if (len > 60) {
+                printf("  [%5zu] @0x%06zx: %.57s...\n",
+                       i, ncs->strings.offsets[i], str);
+            } else {
+                printf("  [%5zu] @0x%06zx: %s\n",
+                       i, ncs->strings.offsets[i], str);
+            }
+        }
+
+        /* Show last 20 */
+        printf("\nLast 20 strings:\n");
+        size_t start = ncs->strings.count > 20 ? ncs->strings.count - 20 : 0;
+        for (size_t i = start; i < ncs->strings.count; i++) {
+            const char *str = ncs->strings.strings[i];
+            size_t len = strlen(str);
+            if (len == 0) {
+                printf("  [%5zu] @0x%06zx: (empty)\n",
+                       i, ncs->strings.offsets[i]);
+            } else if (len > 60) {
+                printf("  [%5zu] @0x%06zx: %.57s...\n",
+                       i, ncs->strings.offsets[i], str);
+            } else {
+                printf("  [%5zu] @0x%06zx: %s\n",
+                       i, ncs->strings.offsets[i], str);
+            }
+        }
+    } else {
+        /* Show all strings */
+        for (size_t i = 0; i < limit && i < ncs->strings.count; i++) {
+            const char *str = ncs->strings.strings[i];
+            size_t len = strlen(str);
+            if (len == 0) {
+                printf("  [%5zu] @0x%06zx: (empty)\n",
+                       i, ncs->strings.offsets[i]);
+            } else if (len > 60) {
+                printf("  [%5zu] @0x%06zx: %.57s...\n",
+                       i, ncs->strings.offsets[i], str);
+            } else {
+                printf("  [%5zu] @0x%06zx: %s\n",
+                       i, ncs->strings.offsets[i], str);
+            }
+        }
+    }
+}
