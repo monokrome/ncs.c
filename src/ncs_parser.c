@@ -15,6 +15,7 @@ int ncs_parse_header(ncs_file_t *ncs) {
     /* Parse 16-byte header */
     ncs->header.header1 = *(uint64_t *)(data + 0);
     ncs->header.header2 = *(uint64_t *)(data + 8);
+    ncs_audit_record_read(0, 16);
 
     /* Find type name (starts at offset 0x10 or 0x11) */
     size_t pos = 16;
@@ -35,6 +36,7 @@ int ncs_parse_header(ncs_file_t *ncs) {
     }
     memcpy(ncs->header.type_name, data + pos, type_len);
     ncs->header.type_name[type_len] = '\0';
+    ncs_audit_record_read(pos, type_len + 1);
 
     /* For inv format, we have dependencies first, then format code */
     /* For itempoollist, format code comes right after type name */
@@ -67,6 +69,7 @@ int ncs_parse_header(ncs_file_t *ncs) {
                     }
                     memcpy(ncs->header.format_code, data + i, fmt_len);
                     ncs->header.format_code[fmt_len] = '\0';
+                    ncs_audit_record_read(i, fmt_len + 1);
                     /* Skip format code and any following null */
                     pos = i + fmt_len;
                     if (data[pos] == 0) pos++;
@@ -224,6 +227,10 @@ int ncs_parse_strings(ncs_file_t *ncs, size_t max_strings) {
 
     ncs->strings.count = count;
     ncs->header.binary_offset = pos;
+
+    /* Record string table read */
+    size_t string_table_size = pos - ncs->header.string_table_offset;
+    ncs_audit_record_read(ncs->header.string_table_offset, string_table_size);
 
     return 0;
 }

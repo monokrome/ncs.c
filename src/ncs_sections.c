@@ -77,6 +77,12 @@ int ncs_parse_dependencies(ncs_file_t *ncs) {
     ncs->deps.count = idx;
     ncs->deps.end_offset = pos;
 
+    /* Record dependencies read */
+    if (ncs->deps.end_offset > ncs->deps.start_offset) {
+        ncs_audit_record_read(ncs->deps.start_offset,
+                             ncs->deps.end_offset - ncs->deps.start_offset);
+    }
+
     return 0;
 }
 
@@ -104,6 +110,7 @@ int ncs_parse_format_marker(ncs_file_t *ncs) {
                 ncs->header.marker.marker[0] = data[i];
                 ncs->header.marker.marker[1] = data[i + 1];
                 ncs->header.marker.marker[2] = data[i + 2];
+                ncs_audit_record_read(i, 3);
                 return 0;
             }
         }
@@ -138,6 +145,7 @@ int ncs_parse_metadata(ncs_file_t *ncs) {
     if (!ncs->header.metadata.data) return -1;
 
     memcpy(ncs->header.metadata.data, ncs->data + meta_start, meta_size);
+    ncs_audit_record_read(meta_start, meta_size);
 
     return 0;
 }
@@ -220,6 +228,9 @@ int ncs_parse_binary(ncs_file_t *ncs) {
     }
 
     ncs->binary.tag_count = tag_count;
+
+    /* Record binary section read */
+    ncs_audit_record_read(ncs->header.binary_offset, ncs->binary.size);
 
     return 0;
 }

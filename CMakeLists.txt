@@ -15,6 +15,7 @@ include_directories(${CMAKE_SOURCE_DIR}/include)
 # Library source files (all implementation, excluding main programs)
 set(LIBNCS_SOURCES
     src/ncs_analysis.c
+    src/ncs_audit.c
     src/ncs_binary.c
     src/ncs_containers.c
     src/ncs_correlate.c

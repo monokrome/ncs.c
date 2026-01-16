@@ -179,4 +179,12 @@ const char* ncs_get_field_name(const ncs_file_t *ncs, uint32_t hash);
 int ncs_parse_lookup_table(ncs_file_t *ncs);
 int ncs_lookup_field_hash(const ncs_file_t *ncs, uint32_t hash, size_t *out_table_index);
 
+/* Audit logging functions */
+void ncs_audit_enable(void);
+void ncs_audit_disable(void);
+int ncs_audit_is_enabled(void);
+void ncs_audit_record_read(size_t offset, size_t length);
+void ncs_audit_report(size_t file_size);
+void ncs_audit_cleanup(void);
+
 #endif /* NCS_H */

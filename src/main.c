@@ -17,6 +17,7 @@ void print_usage(const char *prog_name) {
     printf("  -p, --parts            Analyze and count unique part names\n");
     printf("  --tsv <output>         Export data to TSV (tab-separated values)\n");
     printf("  --tsv-strings <output> Export string table to TSV\n");
+    printf("  --audit <logfile>      Enable audit logging and write to file\n");
     printf("  -h, --help             Show this help message\n");
     printf("\nExamples:\n");
     printf("  %s file.bin                    # Parse with auto string count\n", prog_name);
@@ -32,6 +33,7 @@ int main(int argc, char *argv[]) {
     const char *filename = NULL;
     const char *tsv_output = NULL;
     const char *tsv_strings_output = NULL;
+    const char *audit_logfile = NULL;
     int show_all_strings = 0;
     int show_hex = 0;
     int decode_tags = 0;
@@ -87,6 +89,12 @@ int main(int argc, char *argv[]) {
                 return 1;
             }
             tsv_strings_output = argv[++i];
+        } else if (strcmp(argv[i], "--audit") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "Error: --audit requires a filename\n");
+                return 1;
+            }
+            audit_logfile = argv[++i];
         } else if (argv[i][0] != '-') {
             filename = argv[i];
         } else {
@@ -100,6 +108,11 @@ int main(int argc, char *argv[]) {
         fprintf(stderr, "Error: No input file specified\n\n");
         print_usage(argv[0]);
         return 1;
+    }
+
+    /* Enable audit logging if requested */
+    if (audit_logfile) {
+        ncs_audit_enable();
     }
 
     /* Load NCS file */
@@ -197,6 +210,27 @@ int main(int argc, char *argv[]) {
             size_t dump_size = bin_size < 256 ? bin_size : 256;
             ncs_print_hex(ncs->data, ncs->header.binary_offset, dump_size);
         }
+    }
+
+    /* Write audit report if enabled */
+    if (audit_logfile && ncs_audit_is_enabled()) {
+        FILE *audit_fp = fopen(audit_logfile, "w");
+        if (audit_fp) {
+            /* Redirect stdout to audit file */
+            FILE *saved_stdout = stdout;
+            stdout = audit_fp;
+
+            ncs_audit_report(ncs->size);
+
+            /* Restore stdout */
+            stdout = saved_stdout;
+            fclose(audit_fp);
+
+            printf("Audit log written to: %s\n", audit_logfile);
+        } else {
+            fprintf(stderr, "Warning: Failed to open audit log file: %s\n", audit_logfile);
+        }
+        ncs_audit_cleanup();
     }
 
     ncs_free(ncs);
