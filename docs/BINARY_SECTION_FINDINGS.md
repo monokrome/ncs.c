@@ -2,6 +2,21 @@
 
 ## Date: 2026-01-15
 
+## Current Understanding: 47.5%
+
+**Honest confidence assessment** (inv0.bin: 161,188 bytes):
+
+| Level | Bytes | % | What We Know |
+|-------|-------|---|--------------|
+| **HIGH** | 76,316 | 47.3% | String table fully understood as lookup table for binary section |
+| **MEDIUM** | 270 | 0.2% | Header (2×uint64), dependencies (names extracted), metadata (inline entry names) |
+| **LOW** | 161 | 0.1% | Bit-packed section - can decode 12-bit indices, grammar unknown |
+| **VERY_LOW** | 84,440 | 52.4% | Structured section - 0x28 separators known, encoding barely understood |
+
+**Real understanding: 47.5%** (HIGH + MEDIUM only)
+
+This is the honest assessment after implementing confidence tracking in the audit system. Previous claims of 99.8% coverage were misleading - we were counting "bytes touched" not "bytes understood."
+
 ## Critical Discovery: Binary Section is Bit-Packed String Indices
 
 ### What We Were Wrong About

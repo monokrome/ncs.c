@@ -4,7 +4,7 @@ Minimal C implementation for parsing Borderlands 4 NCS (Nexus Config Store) file
 
 ## Purpose
 
-Iteratively reverse engineer and document the NCS binary format through hands-on parsing in C.
+Reverse engineer the NCS binary format through empirical analysis. Fresh C perspective after bl4 Rust project stalled on complex formats.
 
 ## Building
 
@@ -15,85 +15,98 @@ make
 ## Usage
 
 ```bash
-# Complete analysis - parse EVERY section
-./ncs -f file.bin
+# Parse with audit report
+./ncs --audit report.log file.bin
 
-# Show section map
-./ncs -m file.bin
+# Show all strings
+./ncs -a file.bin
 
-# Parse with exact string count (for inv files)
-./ncs -n 18393 /path/to/inv4.bin
-
-# Full analysis with all strings
-./ncs -f -a -n 18393 inv4.bin
+# Parse with specific string count
+./ncs -n 3341 file.bin
 
 # Show help
 ./ncs -h
 ```
 
-## Current Features
+## Understanding Status
 
-### Complete File Parsing
-- [x] Parse 16-byte header (two 64-bit values)
-- [x] Extract type name (e.g., "inv", "itempoollist")
-- [x] **Parse dependencies section** (inv format: 39 slot types)
-- [x] **Parse format prefix marker** (e.g., `09 0f 00`, `05 08 00`)
-- [x] Detect format code (e.g., "abcefhijl", "abhij")
-- [x] **Parse metadata section** (complete hex dump)
-- [x] Parse null-terminated string table
-- [x] **Parse binary section with tag detection**
-- [x] **Tag-based binary analysis** (all 9 tag types)
+**Real Understanding: 47.5%** (as of 2026-01-15)
 
-### Analysis Features
-- [x] **Complete section map** (byte-level breakdown)
-- [x] **Tag distribution statistics** (count per tag type)
-- [x] Auto-detect binary section boundary
-- [x] Manual string count specification (-n flag)
-- [x] Hex dump binary section
-- [x] Full analysis mode (-f flag)
+Confidence breakdown for inv0.bin (161,188 bytes):
 
-### Verified Parsing
-- [x] **inv4.bin**: 1.48MB, 18,393 strings, 21,805 tags
-- [x] **ItemPoolList0.bin**: 37KB, 629 strings, 152 tags
+| Level | Bytes | % | Status |
+|-------|-------|---|--------|
+| **HIGH** | 76,316 | 47.3% | String table (fully understood as lookup) |
+| **MEDIUM** | 270 | 0.2% | Header, dependencies, metadata (partial) |
+| **LOW** | 161 | 0.1% | Bit-packed indices (can decode, grammar unknown) |
+| **VERY_LOW** | 84,440 | 52.4% | Structured section (encoding barely known) |
 
-## Verified Results
+### What We Know
 
-**inv4.bin:**
-- Header 1: `0x0000000000000029` (41)
-- Header 2: `0x00000000000001E8` (488)
-- Type name: `inv` at offset 0x11
-- Format code: `abcefhijl` at offset 0x1FB
-- String table: starts at 0x225
-- String count: 18,393 (exact)
-- Binary section: starts at 0x7B72E
+- [x] 16-byte header (two uint64 values, purpose unclear)
+- [x] Type name extraction (inv, itempoollist, etc.)
+- [x] Dependencies section (inv only, names extracted)
+- [x] Format marker detection (3-byte pattern before format code)
+- [x] Format code extraction (abcehijl, abhij, etc.)
+- [x] Metadata section (28 bytes, contains inline entry names)
+- [x] String table parsing (null-terminated, lookup table for binary)
+- [x] Bit-packed section (12-bit string indices, LSB-first)
 
-**ItemPoolList0.bin:**
-- Header 1: `0x0000000000000002` (2)
-- Header 2: `0x000000000000000E` (14)
-- Type name: `itempoollist` at offset 0x11
-- Format code: `abhij` at offset 0x21
-- String table: starts at 0x3B
-- String count: 629 (auto-detected)
+### What We Don't Know
 
-## Project Structure
+- [ ] Binary section grammar (how indices map to fields)
+- [ ] Structured section encoding (0x28-separated entries)
+- [ ] Nested object representation
+- [ ] Array/list encoding
+- [ ] Format code meaning (field type schema? parser flags?)
+
+## Key Discoveries
+
+### Critical Finding: Bit-Packed Encoding (2026-01-15)
+
+For 2 months we thought bytes like 0x61='a', 0x62='b' were TAG markers. **Wrong.** They're parts of **bit-packed 12-bit string indices**.
+
+```python
+# For 3341 strings: ceil(log2(3341)) = 12 bits per index
+# LSB-first bit reading across byte boundaries
+
+bytes: 00 b8 41 00 f0 02 51 00
+indices: [2048, 1051, 0, 47, 81, ...]
+strings: ["part_secondary_elem...", "150", "Ammo", ...]
+```
+
+See `docs/BINARY_SECTION_FINDINGS.md` for full analysis.
+
+### Binary Section Structure
+
+Two distinct parts:
+1. **Bit-packed** (~161 bytes): First entry's field values as 12-bit indices
+2. **Structured** (~84KB): Remaining entries with 0x28/0x20 separators
+
+### Why bl4 Rust Project Failed
+
+Their `document.rs` has parsers for simple formats (abjx, abij, abhj) but complex formats like "abcehijl" fall through to generic handler that only dumps strings. They have the bit-reader code but don't use it for inv files.
+
+## Test Files
 
 ```
-ncs.c/
-├── Makefile
-├── README.md
-├── include/
-│   └── ncs.h          # Header definitions
-└── src/
-    ├── main.c         # CLI interface
-    ├── ncs_io.c       # File I/O operations
-    └── ncs_parser.c   # Parsing logic
+/home/polar/Documents/Borderlands 4/ncsdata/pakchunk0-Windows_0_P/Nexus-Data-inv0.bin
+- Size: 161,188 bytes
+- Type: inv
+- Format: abcehijl
+- Strings: 3,341 (12 bits/index)
+- Binary offset: 0x12b2b
 ```
+
+## Documentation
+
+- `docs/BINARY_SECTION_FINDINGS.md` - Detailed reverse engineering notes
+- `README.md` - This file
 
 ## Next Steps
 
-- [ ] Parse dependencies section (inv format only)
-- [ ] Parse format prefix bytes
-- [ ] Parse metadata section
-- [ ] Decode tag-based binary section
-- [ ] Extract serial indices
-- [ ] Parse boss drop mappings
+1. Map 107 bit-packed indices to "ammo" entry fields (compare to JSON)
+2. Understand how nested objects are encoded in bit stream
+3. Parse structured section (0x28-separated entries)
+4. Implement full binary section decoder
+5. Extract all records from all entries

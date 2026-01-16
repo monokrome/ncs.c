@@ -47,18 +47,25 @@ typedef struct {
     size_t *offsets;         /* Offset of each string in file */
 } ncs_string_table_t;
 
-/* Tag types in binary section */
+/* OBSOLETE: Tag types in binary section
+ *
+ * WARNING: This interpretation was proven WRONG (2026-01-15)
+ * These bytes are NOT type markers - they're parts of bit-packed 12-bit string indices
+ * that happen to fall in ASCII range. See docs/BINARY_SECTION_FINDINGS.md
+ *
+ * Keeping definitions for legacy code only - do not use for new parsing.
+ */
 typedef enum {
-    TAG_A = 0x61,  /* String reference */
-    TAG_B = 0x62,  /* U32/Boolean */
-    TAG_C = 0x63,  /* U32/F32 */
-    TAG_E = 0x65,  /* List/array */
-    TAG_F = 0x66,  /* Field/property (serial indices at +27) */
-    TAG_H = 0x68,  /* Header/structure */
-    TAG_I = 0x69,  /* Index/ID */
-    TAG_J = 0x6A,  /* Junction/nested */
-    TAG_L = 0x6C,  /* List terminator */
-    TAG_X = 0x78,  /* Extended/variable data */
+    TAG_A = 0x61,  /* OBSOLETE: Not a tag */
+    TAG_B = 0x62,  /* OBSOLETE: Not a tag */
+    TAG_C = 0x63,  /* OBSOLETE: Not a tag */
+    TAG_E = 0x65,  /* OBSOLETE: Not a tag */
+    TAG_F = 0x66,  /* OBSOLETE: Not a tag */
+    TAG_H = 0x68,  /* OBSOLETE: Not a tag */
+    TAG_I = 0x69,  /* OBSOLETE: Not a tag */
+    TAG_J = 0x6A,  /* OBSOLETE: Not a tag */
+    TAG_L = 0x6C,  /* OBSOLETE: Not a tag */
+    TAG_X = 0x78,  /* OBSOLETE: Not a tag */
 } ncs_tag_type_t;
 
 /* TAG_X data types */
