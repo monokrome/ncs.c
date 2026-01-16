@@ -1,0 +1,138 @@
+name: Build and Release
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            artifact_name: ncs-linux-x64
+            lib_name: libncs.a
+          - os: macos-latest
+            artifact_name: ncs-macos-x64
+            lib_name: libncs.a
+          - os: windows-latest
+            artifact_name: ncs-windows-x64.exe
+            lib_name: ncs.lib
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install dependencies (Ubuntu)
+      if: runner.os == 'Linux'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y build-essential cmake
+
+    - name: Install dependencies (macOS)
+      if: runner.os == 'macOS'
+      run: |
+        brew install cmake
+
+    - name: Install dependencies (Windows)
+      if: runner.os == 'Windows'
+      uses: ilammy/msvc-dev-cmd@v1
+
+    - name: Create build directory
+      run: cmake -E make_directory ${{github.workspace}}/build
+
+    - name: Configure CMake (Unix)
+      if: runner.os != 'Windows'
+      working-directory: ${{github.workspace}}/build
+      run: |
+        cmake .. \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_C_FLAGS="-static" \
+          -DCMAKE_EXE_LINKER_FLAGS="-static"
+
+    - name: Configure CMake (Windows)
+      if: runner.os == 'Windows'
+      working-directory: ${{github.workspace}}/build
+      run: |
+        cmake .. -DCMAKE_BUILD_TYPE=Release
+
+    - name: Build
+      working-directory: ${{github.workspace}}/build
+      run: cmake --build . --config Release
+
+    - name: Run tests
+      working-directory: ${{github.workspace}}/build
+      run: |
+        # Test that the binary was built
+        if [ -f "ncs" ] || [ -f "ncs.exe" ]; then
+          echo "Binary built successfully"
+        else
+          echo "Binary not found"
+          exit 1
+        fi
+      shell: bash
+
+    - name: Package artifacts (Unix)
+      if: runner.os != 'Windows'
+      run: |
+        mkdir -p dist
+        cp build/ncs dist/${{ matrix.artifact_name }}
+        cp build/libncs.a dist/${{ matrix.lib_name }}
+        cp include/ncs.h dist/
+        cp README.md dist/
+        cp LICENSE dist/
+        tar -czf ${{ matrix.artifact_name }}.tar.gz -C dist .
+
+    - name: Package artifacts (Windows)
+      if: runner.os == 'Windows'
+      run: |
+        mkdir dist
+        copy build\Release\ncs.exe dist\${{ matrix.artifact_name }}
+        copy build\Release\ncs.lib dist\${{ matrix.lib_name }}
+        copy include\ncs.h dist\
+        copy README.md dist\
+        copy LICENSE dist\
+        tar -czf ${{ matrix.artifact_name }}.tar.gz -C dist .
+      shell: cmd
+
+    - name: Upload artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ matrix.artifact_name }}
+        path: ${{ matrix.artifact_name }}.tar.gz
+        retention-days: 30
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Download all artifacts
+      uses: actions/download-artifact@v4
+      with:
+        path: artifacts
+
+    - name: Create Release
+      uses: softprops/action-gh-release@v1
+      with:
+        files: |
+          artifacts/ncs-linux-x64/*.tar.gz
+          artifacts/ncs-macos-x64/*.tar.gz
+          artifacts/ncs-windows-x64.exe/*.tar.gz
+        draft: false
+        prerelease: false
+        generate_release_notes: true
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

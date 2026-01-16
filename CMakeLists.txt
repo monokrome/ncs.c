@@ -17,12 +17,14 @@ set(LIBNCS_SOURCES
     src/ncs_analysis.c
     src/ncs_audit.c
     src/ncs_binary.c
+    src/ncs_bit_reader.c
     src/ncs_containers.c
     src/ncs_correlate.c
     src/ncs_cross_file_analysis.c
     src/ncs_deep_parse.c
     src/ncs_field_decoder.c
     src/ncs_field_hashes.c
+    src/ncs_field_hashes_generated.c
     src/ncs_final_output.c
     src/ncs_game_object_decoder.c
     src/ncs_io.c
