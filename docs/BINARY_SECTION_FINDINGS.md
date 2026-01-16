@@ -184,3 +184,58 @@ The format "abcehijl" falls through to `parse_generic()`, which only dumps the s
 3. **Fresh perspective helps**: Switching from Rust to C forced us to look at raw bytes differently
 4. **Work backwards**: Cr4nkSt4r's JSON output was the key - compare binary to known output
 5. **Bit-packing is common**: Many game formats use bit-packing for size optimization
+
+## UPDATE 2026-01-15 (Continued Discovery)
+
+### Binary Section Has TWO Parts
+
+The binary section is divided into:
+
+1. **Bit-packed string indices** (~161 bytes, 107 indices for inv0)
+   - Contains field values for the FIRST entry only!
+   - For inv0.bin: this is the "ammo" entry with inv="Ammo"
+   
+2. **Structured metadata section** (starts at 0x28 separator)
+   - Contains remaining entries (35 more for inv0)
+   - Uses different encoding (byte-aligned, with 0x28/0x20 separators)
+   - Ends with 0x00 0x00 terminator
+
+### Bit-Packed Section Analysis
+
+For the "ammo" entry with 107 indices:
+- Index 0 "Ammo" appears 13 times
+- Most values appear only once
+- Some repeating values: "SelfAndSubs" (3x), "statspecial_forgedrone_duration" (3x)
+
+The 107 indices encode all fields for one entry, but we still don't know:
+- Which indices are field names vs values
+- How nested objects are encoded
+- How arrays are represented
+
+### Structured Section
+
+Starts with 0x28 separator at offset 0xa1 (161 bytes into binary section):
+```
+28 82 48 40 7a 02 0d 00 8e 20 22 80 92 20 14 00
+9a 10 00 2c 41 46 00 81 12 c8 01 94 1b 04 00 2f
+...
+```
+
+This section likely contains compact representations of the remaining entries.
+
+### Why bl4 Project Can't Parse inv Files
+
+The bl4 Rust project's `parse_binary_section()` function:
+1. Reads bit-packed indices from first part ✓
+2. Parses structured section into "entry groups" ✓
+3. BUT doesn't know how to MAP these to JSON for complex formats ✗
+
+For simple formats (abjx, abij), they have hardcoded logic. For complex formats like "abcehijl", they give up and just dump strings.
+
+### Next Steps
+
+1. **Map 107 indices to "ammo" entry fields**: Compare to JSON to understand encoding
+2. **Parse structured section**: Figure out how remaining 35 entries are encoded
+3. **Understand nesting**: How are objects/arrays represented in bit stream?
+4. **Implement full parser**: Combine bit-packed + structured parsing
+
