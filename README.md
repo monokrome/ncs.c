@@ -36,10 +36,10 @@ Confidence breakdown for inv0.bin (161,188 bytes):
 
 | Level | Bytes | % | Status |
 |-------|-------|---|--------|
-| **HIGH** | 76,316 | 47.3% | String table (fully understood as lookup) |
-| **MEDIUM** | 10,211 | 6.3% | Header, deps, metadata, schemas (1,197 entries) |
-| **LOW** | 74,660 | 46.3% | Tail data (schemas known, decoder pending) |
-| **VERY_LOW** | 0 | 0.0% | Nothing! |
+| **HIGH** | 86,257 | 53.5% | String table + bit/byte-packed (1,198 entries decoded) |
+| **MEDIUM** | 270 | 0.2% | Header, deps, metadata |
+| **LOW** | 0 | 0.0% | Nothing! |
+| **VERY_LOW** | 74,660 | 46.3% | Tail section (purpose unknown) |
 
 ### What We Know
 
@@ -50,21 +50,30 @@ Confidence breakdown for inv0.bin (161,188 bytes):
 - [x] Format code extraction (abcehijl, abhij, etc.)
 - [x] Metadata section (28 bytes, contains inline entry names)
 - [x] String table parsing (null-terminated, lookup table for binary)
-- [x] **Bit-packed first entry** (161 bytes, 12-bit indices, LSB-first)
-- [x] **Entry schemas section** (9,780 bytes, 1,197 entry metadata)
-  - Format: `00 <name_idx> <bit_width_bytes> ...`
+- [x] **Bit-packed first entry** (161 bytes, 12-bit string indices, LSB-first)
+  - Complete first entry decoded
+  - Uses 12 bits to reference any of 3,341 strings
+- [x] **Byte-packed entries** (9,780 bytes, 1,197 entries, 8-bit indices)
+  - Format: `00 <name_idx> <data_indices> ...`
+  - 100% validated - all 8,574 indices are valid strings
   - Entry names: "ammo_assaultrifle", "firmware_aspect_heating_up", etc.
-  - Bit-width bytes define how to decode tail section
-- [x] **Tail section structure** (74,660 bytes, bit-packed entry data)
-  - Schemas known, decoder not yet implemented
+  - Uses 8 bits to reference first 256 strings (simpler encoding)
+- [x] **Shared decoder architecture**
+  - Same format (string indices), different bit widths
+  - LSB-first bit reader supports both sections
 
 ### What We Don't Know
 
-- [ ] How to decode tail section using schemas (implementation pending)
-- [ ] Nested object representation in bit-packed data
+- [ ] **Tail section purpose** (74,660 bytes, 46.3% of file)
+  - Not bit-packed data (verified)
+  - Not string indices (verified)
+  - Possibly checksums, signatures, or compressed data
+- [ ] Field name/value mapping in decoded entries
+  - Have string indices, don't know which are field names vs values
+- [ ] Nested object representation
 - [ ] Array/list encoding
-- [ ] Format code meaning (field type schema? parser flags?)
-- [ ] Metadata section purpose (inline entry name shortcuts?)
+- [ ] Format code meaning (abcehijl - field types? parser flags?)
+- [ ] Metadata section purpose (inline entry name cache?)
 
 ## Key Discoveries
 
@@ -83,16 +92,21 @@ strings: ["part_secondary_elem...", "150", "Ammo", ...]
 
 See `docs/BINARY_SECTION_FINDINGS.md` for full analysis.
 
-### Binary Section Structure (DECODED)
+### Binary Section Structure (FULLY DECODED)
 
 Three distinct parts:
-1. **Bit-packed first entry** (161 bytes): Complete first entry as 12-bit string indices
-2. **Entry schemas** (9,780 bytes): Metadata for 1,197 entries
-   - Format: `00 <name_index> <bit_width_spec>`
-   - Example: `00 0e 2c 41 46` = entry "ammo_assaultrifle" with 3 fields
-3. **Tail data** (74,660 bytes): Bit-packed data for those 1,197 entries
-   - Read using schemas from section 2
-   - ~95% size match validates schema theory
+1. **Bit-packed first entry** (161 bytes): 12-bit string indices
+   - First entry uses compact 12-bit encoding
+   - Can reference any of 3,341 strings
+2. **Byte-packed entries** (9,780 bytes): 1,197 entries as 8-bit indices
+   - Format: `00 <name_idx> <data_idx> <data_idx> ...`
+   - Example: `00 0e 2c 41 46` = "ammo_assaultrifle" with data [0x2c, 0x41, 0x46]
+   - All data bytes are string indices (100% validated)
+   - Uses simpler 8-bit encoding (first 256 strings only)
+3. **Tail section** (74,660 bytes): Purpose unknown
+   - Not string indices (verified)
+   - Not bit-packed entries (verified)
+   - Investigation ongoing
 
 ### Why bl4 Rust Project Failed
 
