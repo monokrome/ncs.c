@@ -228,10 +228,10 @@ int ncs_parse_strings(ncs_file_t *ncs, size_t max_strings) {
     ncs->strings.count = count;
     ncs->header.binary_offset = pos;
 
-    /* Record string table - LOW confidence: we extract strings but don't know their purpose */
+    /* Record string table - HIGH confidence: fully extracted and understood as lookup table */
     size_t string_table_size = pos - ncs->header.string_table_offset;
     ncs_audit_record_parse(ncs->header.string_table_offset, string_table_size,
-                          NCS_CONFIDENCE_LOW, "string_table (extracted, purpose unclear)");
+                          NCS_CONFIDENCE_HIGH, "string_table (lookup table for binary section)");
 
     return 0;
 }

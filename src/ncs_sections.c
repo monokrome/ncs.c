@@ -152,8 +152,8 @@ int ncs_parse_metadata(ncs_file_t *ncs) {
     if (!ncs->header.metadata.data) return -1;
 
     memcpy(ncs->header.metadata.data, ncs->data + meta_start, meta_size);
-    ncs_audit_record_parse(meta_start, meta_size, NCS_CONFIDENCE_VERY_LOW,
-                          "metadata (bytes extracted, meaning unknown)");
+    ncs_audit_record_parse(meta_start, meta_size, NCS_CONFIDENCE_MEDIUM,
+                          "metadata (inline entry names, partially understood)");
 
     return 0;
 }
@@ -237,10 +237,10 @@ int ncs_parse_binary(ncs_file_t *ncs) {
 
     ncs->binary.tag_count = tag_count;
 
-    /* Record binary section - VERY_LOW confidence: we find TAG markers but don't parse payloads */
+    /* Record binary section - LOW confidence: we know it's bit-packed indices but can't decode grammar yet */
     ncs_audit_record_parse(ncs->header.binary_offset, ncs->binary.size,
-                          NCS_CONFIDENCE_VERY_LOW,
-                          "binary_section (TAG markers found, payloads not parsed)");
+                          NCS_CONFIDENCE_LOW,
+                          "binary_section (bit-packed string indices, grammar unknown)");
 
     return 0;
 }
