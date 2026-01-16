@@ -53,6 +53,18 @@ target_link_libraries(test_tag_x ncs)
 add_executable(ncs_analyze_dir src/ncs_analyze_dir.c)
 target_link_libraries(ncs_analyze_dir ncs)
 
+# Lookup mapping debug tool
+add_executable(debug_lookup_mapping src/debug_lookup_mapping.c)
+target_link_libraries(debug_lookup_mapping ncs)
+
+# Lookup table dump tool
+add_executable(dump_lookup_table src/dump_lookup_table.c)
+target_link_libraries(dump_lookup_table ncs)
+
+# Formula verification tool
+add_executable(verify_formula src/verify_formula.c)
+target_link_libraries(verify_formula ncs)
+
 # Installation
 install(TARGETS ncs-cli test_tag_x ncs_analyze_dir
         RUNTIME DESTINATION bin)

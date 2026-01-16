@@ -18,11 +18,14 @@ const char* ncs_get_field_name(const ncs_file_t *ncs, uint32_t hash) {
     if (ncs && ncs->lookup_table.count > 0) {
         size_t table_index;
         if (ncs_lookup_field_hash(ncs, hash, &table_index) == 0) {
-            /* Found in lookup table, but we don't yet have the formula
-             * to map table_index -> string_index. For now, just note
-             * that it was found for debugging purposes.
-             * TODO: Implement table_index -> string_index mapping
-             */
+            /* Found in lookup table - use formula: string_index = table_index × 578 */
+            size_t string_index = table_index * 578;
+
+            if (string_index < ncs->strings.count &&
+                ncs->strings.strings[string_index] &&
+                ncs->strings.strings[string_index][0] != '\0') {
+                return ncs->strings.strings[string_index];
+            }
         }
     }
 
