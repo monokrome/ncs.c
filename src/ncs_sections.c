@@ -77,8 +77,9 @@ int ncs_parse_dependencies(ncs_file_t *ncs) {
     ncs->deps.count = idx;
     ncs->deps.end_offset = pos;
 
-    /* Record dependencies read */
-    if (ncs->deps.end_offset > ncs->deps.start_offset) {
+    /* Only record bytes we actually parsed (found dependencies in)
+     * If we don't understand the data, leave it as unread gap in audit */
+    if (ncs->deps.count > 0 && ncs->deps.end_offset > ncs->deps.start_offset) {
         ncs_audit_record_read(ncs->deps.start_offset,
                              ncs->deps.end_offset - ncs->deps.start_offset);
     }
