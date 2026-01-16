@@ -1,7 +1,7 @@
 /* File access audit logging for NCS parser
  *
- * Tracks which byte ranges are read during parsing and reports
- * unread regions to help identify unknown/unparsed sections.
+ * Tracks which byte ranges are PARSED (successfully extracted meaningful
+ * data from) with confidence levels indicating how well we understand them.
  */
 
 #include "ncs.h"
@@ -9,12 +9,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Maximum number of read ranges to track */
+/* Maximum number of parsed ranges to track */
 #define MAX_AUDIT_RANGES 10000
+
+/* Use the public API types defined in ncs.h */
 
 typedef struct {
     size_t offset;
     size_t length;
+    ncs_confidence_t confidence;
+    char description[64];     /* What we parsed here */
 } audit_range_t;
 
 typedef struct {
@@ -46,8 +50,9 @@ int ncs_audit_is_enabled(void) {
     return g_audit.enabled;
 }
 
-/* Record a read operation */
-void ncs_audit_record_read(size_t offset, size_t length) {
+/* Record a parsed range with confidence level */
+void ncs_audit_record_parse(size_t offset, size_t length,
+                           ncs_confidence_t confidence, const char *description) {
     if (!g_audit.enabled || !g_audit.ranges) return;
     if (length == 0) return;
 
@@ -63,7 +68,20 @@ void ncs_audit_record_read(size_t offset, size_t length) {
 
     g_audit.ranges[g_audit.count].offset = offset;
     g_audit.ranges[g_audit.count].length = length;
+    g_audit.ranges[g_audit.count].confidence = confidence;
+
+    /* Copy description safely */
+    strncpy(g_audit.ranges[g_audit.count].description,
+            description ? description : "unknown",
+            sizeof(g_audit.ranges[g_audit.count].description) - 1);
+    g_audit.ranges[g_audit.count].description[63] = '\0';
+
     g_audit.count++;
+}
+
+/* Legacy function for backwards compatibility - use LOW confidence */
+void ncs_audit_record_read(size_t offset, size_t length) {
+    ncs_audit_record_parse(offset, length, NCS_CONFIDENCE_LOW, "read");
 }
 
 /* Compare function for qsort */
@@ -97,6 +115,12 @@ static void merge_ranges(void) {
             if (next_end > current_end) {
                 current->length = next_end - current->offset;
             }
+            /* Take the LOWER confidence when merging */
+            if (next->confidence < current->confidence) {
+                current->confidence = next->confidence;
+                strncpy(current->description, next->description, 63);
+                current->description[63] = '\0';
+            }
         } else {
             /* No overlap: move to next write position */
             write_idx++;
@@ -107,31 +131,75 @@ static void merge_ranges(void) {
     g_audit.count = write_idx + 1;
 }
 
-/* Print audit report showing unread byte ranges */
+static const char* confidence_name(ncs_confidence_t conf) {
+    switch (conf) {
+        case NCS_CONFIDENCE_NONE: return "NONE";
+        case NCS_CONFIDENCE_VERY_LOW: return "VERY_LOW";
+        case NCS_CONFIDENCE_LOW: return "LOW";
+        case NCS_CONFIDENCE_MEDIUM: return "MEDIUM";
+        case NCS_CONFIDENCE_HIGH: return "HIGH";
+        default: return "UNKNOWN";
+    }
+}
+
+/* Print audit report showing parsed ranges with confidence */
 void ncs_audit_report(size_t file_size) {
     if (!g_audit.enabled || !g_audit.ranges) return;
 
-    printf("\n=== File Access Audit Report ===\n");
+    printf("\n=== Parse Coverage Audit Report ===\n");
     printf("File size: %zu bytes (0x%zx)\n", file_size, file_size);
-    printf("Read operations: %zu\n\n", g_audit.count);
+    printf("Parse operations: %zu\n\n", g_audit.count);
 
     /* Merge overlapping ranges */
     merge_ranges();
 
-    printf("Merged read ranges: %zu\n", g_audit.count);
+    printf("Merged parse ranges: %zu\n\n", g_audit.count);
 
-    /* Calculate total bytes read */
-    size_t total_read = 0;
+    /* Calculate bytes by confidence level */
+    size_t bytes_by_confidence[5] = {0};
+    size_t total_parsed = 0;
+
     for (size_t i = 0; i < g_audit.count; i++) {
-        total_read += g_audit.ranges[i].length;
+        size_t len = g_audit.ranges[i].length;
+        bytes_by_confidence[g_audit.ranges[i].confidence] += len;
+        total_parsed += len;
     }
 
-    printf("Total bytes read: %zu / %zu (%.1f%%)\n\n",
-           total_read, file_size,
-           (total_read * 100.0) / file_size);
+    printf("=== Parsed Bytes by Confidence Level ===\n");
+    printf("  HIGH       : %6zu bytes (%5.1f%%) - Fully understood\n",
+           bytes_by_confidence[NCS_CONFIDENCE_HIGH],
+           (bytes_by_confidence[NCS_CONFIDENCE_HIGH] * 100.0) / file_size);
+    printf("  MEDIUM     : %6zu bytes (%5.1f%%) - Good understanding\n",
+           bytes_by_confidence[NCS_CONFIDENCE_MEDIUM],
+           (bytes_by_confidence[NCS_CONFIDENCE_MEDIUM] * 100.0) / file_size);
+    printf("  LOW        : %6zu bytes (%5.1f%%) - Basic extraction\n",
+           bytes_by_confidence[NCS_CONFIDENCE_LOW],
+           (bytes_by_confidence[NCS_CONFIDENCE_LOW] * 100.0) / file_size);
+    printf("  VERY_LOW   : %6zu bytes (%5.1f%%) - Barely understood\n",
+           bytes_by_confidence[NCS_CONFIDENCE_VERY_LOW],
+           (bytes_by_confidence[NCS_CONFIDENCE_VERY_LOW] * 100.0) / file_size);
+    printf("  -----------\n");
+    printf("  Total parsed: %zu / %zu (%.1f%%)\n\n",
+           total_parsed, file_size,
+           (total_parsed * 100.0) / file_size);
 
-    /* Find and report unread gaps */
-    printf("=== Unread Byte Ranges ===\n");
+    /* Show parsed ranges with descriptions */
+    printf("=== Parsed Ranges ===\n");
+    for (size_t i = 0; i < g_audit.count && i < 20; i++) {
+        printf("  0x%06zx - 0x%06zx (%6zu bytes) [%8s] %s\n",
+               g_audit.ranges[i].offset,
+               g_audit.ranges[i].offset + g_audit.ranges[i].length,
+               g_audit.ranges[i].length,
+               confidence_name(g_audit.ranges[i].confidence),
+               g_audit.ranges[i].description);
+    }
+    if (g_audit.count > 20) {
+        printf("  ... (%zu more ranges)\n", g_audit.count - 20);
+    }
+    printf("\n");
+
+    /* Find and report unparsed gaps */
+    printf("=== Unparsed Byte Ranges ===\n");
 
     size_t gap_count = 0;
     size_t total_unread = 0;

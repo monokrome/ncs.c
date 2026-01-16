@@ -19,12 +19,15 @@ int ncs_parse_dependencies(ncs_file_t *ncs) {
 
     ncs->deps.start_offset = pos;
 
-    /* Count dependencies - they end before the format marker */
+    /* Count dependencies - they end before the format code (or marker if present) */
     size_t dep_count = 0;
     size_t check_pos = pos;
+    size_t deps_end = ncs->header.marker.offset > 0 ?
+                      ncs->header.marker.offset :
+                      ncs->header.format_offset;
 
-    /* Scan until we find the format marker pattern */
-    while (check_pos < ncs->header.marker.offset) {
+    /* Scan until we reach the format code */
+    while (check_pos < deps_end) {
         if (data[check_pos] == 0) {
             check_pos++;
             continue;
@@ -32,7 +35,7 @@ int ncs_parse_dependencies(ncs_file_t *ncs) {
 
         /* Find end of this string */
         size_t end = check_pos;
-        while (end < ncs->header.marker.offset && data[end] != 0) {
+        while (end < deps_end && data[end] != 0) {
             end++;
         }
 
@@ -51,14 +54,14 @@ int ncs_parse_dependencies(ncs_file_t *ncs) {
     size_t idx = 0;
     pos = ncs->deps.start_offset;
 
-    while (pos < ncs->header.marker.offset && idx < dep_count) {
+    while (pos < deps_end && idx < dep_count) {
         if (data[pos] == 0) {
             pos++;
             continue;
         }
 
         size_t end = pos;
-        while (end < ncs->header.marker.offset && data[end] != 0) {
+        while (end < deps_end && data[end] != 0) {
             end++;
         }
 
