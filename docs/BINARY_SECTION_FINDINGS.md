@@ -1,0 +1,186 @@
+# NCS Binary Section - Research Findings
+
+## Date: 2026-01-15
+
+## Critical Discovery: Binary Section is Bit-Packed String Indices
+
+### What We Were Wrong About
+
+For 2 months, we believed the binary section used TAG markers (bytes 0x61='a', 0x62='b', etc.) to encode field types and values. **This was completely wrong.**
+
+The bytes that looked like ASCII 'a', 'b', 'c' are actually **parts of bit-packed integer values** that happen to fall in the ASCII range.
+
+### What It Actually Is
+
+The binary section contains **12-bit packed string table indices**.
+
+#### Calculation
+
+For a file with 3341 strings:
+- Minimum bits needed: `ceil(log2(3341))` = 12 bits
+- Each index is exactly 12 bits
+- Indices are packed **LSB first** across byte boundaries
+
+#### Example Decoding
+
+Binary bytes at offset 0x12b2b:
+```
+00 b8 41 00 f0 02 51 00 10 03 b1 00 30 03 61 00
+```
+
+When read as 12-bit indices:
+```
+[  0] index=2048  "part_secondary_elem_radiation_corrosive_mal"
+[  1] index=1051  "150"
+[  2] index=   0  "Ammo"
+[  3] index=  47  "ammo_sniper_not_full"
+[  4] index=  81  "firmware_weight_01_common"
+[  5] index= 256  "classmod_stat_criticalhitchance_gun"
+[  6] index= 259  "stat2_criticalhitchance_melee"
+[  7] index=  11  "86"
+[  8] index= 816  "202"
+[  9] index=1552  "32.000000"
+[ 10] index=   0  "Ammo"
+```
+
+### BitReader Algorithm
+
+```python
+def read_bits(data, byte_pos, bit_pos, n):
+    result = 0
+    bits_read = 0
+
+    while bits_read < n:
+        remaining_in_byte = 8 - bit_pos
+        bits_to_read = min(remaining_in_byte, n - bits_read)
+
+        mask = ((1 << bits_to_read) - 1)
+        byte_val = data[byte_pos]
+        extracted = (byte_val >> bit_pos) & mask
+
+        result |= (extracted << bits_read)
+        bits_read += bits_to_read
+        bit_pos += bits_to_read
+
+        if bit_pos >= 8:
+            bit_pos = 0
+            byte_pos += 1
+
+    return result, byte_pos, bit_pos
+```
+
+### Why This Makes Sense
+
+1. **Compact storage**: 12 bits per reference vs 16 bits (uint16) saves 25% space
+2. **Variable string count**: Different files have different numbers of strings, so bits-per-index varies
+3. **The bl4 project**: Their `bit_reader.rs` module implements this exact algorithm - they already knew this!
+4. **Format codes**: "abcehijl" probably defines field TYPE schema, not binary encoding method
+
+### Comparison with JSON Output
+
+From Cr4nkSt4r's JSON for first entry:
+```json
+{
+  "ammo": {
+    "inv": "Ammo",
+    "rarity": "rarity'00_ammo'",
+    "criterionmethod": "SelfAndSubs",
+    ...
+  }
+}
+```
+
+We see in bit-packed stream:
+- index 0 = "Ammo" (appears at positions [2], [10], [13], [20], [31], [39])
+- index 1 = "00_ammo"
+- index 2 = "SelfAndSubs"
+
+These match the JSON values!
+
+### Format Code Mystery
+
+The format code "abcehijl" does NOT mean "use TAG types a, b, c, e, h, i, j, l".
+
+Possible meanings:
+1. **Field type schema**: Defines what types each field can hold
+   - 'a' = string reference (most common)
+   - 'b' = boolean/integer
+   - 'c' = ??? (maybe color, coordinate, class reference)
+   - 'e' = embedded object/entity
+   - 'h' = header/hash reference
+   - 'i' = integer/ID
+   - 'j' = junction/nested structure
+   - 'l' = list/array
+
+2. **Blueprint property markers**: Each letter corresponds to a UE property type
+
+3. **Parser capability flags**: Tells the game which parsers to enable
+
+### Why bl4 Project Failed on inv Files
+
+Looking at `/home/polar/Documents/Projects/github.com/monokrome/bl4/src/bl4-ncs/src/parser/document.rs`:
+
+```rust
+let records = match header.format_code.as_str() {
+    "abjx" => parse_abjx(data, &header, &string_table),
+    "abij" => parse_abij(data, &header, &string_table),
+    "abhj" => parse_abhj(data, &header, &string_table),
+    "abpe" => parse_abpe(data, &header, &string_table),
+    "abqr" => parse_abqr(data, &header, &string_table),
+    _ => parse_generic(data, &header, &string_table),
+};
+```
+
+The format "abcehijl" falls through to `parse_generic()`, which only dumps the string table without parsing the binary section.
+
+**They have the bit-reader code but don't use it for complex formats!**
+
+### What We Still Don't Know
+
+1. **Record structure**: How are entries separated in the bit stream?
+   - Repeating index 0 "Ammo" might be separator
+   - Or special sentinel values
+   - Or length prefixes
+
+2. **Field/value encoding**: Are they simple pairs?
+   - `[field_name_index] [field_value_index]`?
+   - Or more complex with type markers?
+
+3. **Nested structures**: How are objects like `"pickupsound": { "wwiseevent": "..." }` encoded?
+
+4. **Lists/arrays**: The JSON has arrays like `"pickupconditions": ["..."]`
+
+5. **Metadata section**: The 28 bytes between format code and string table (at 0x100-0x11b)
+   - Contains values like 0x08b4 (2228 decimal)
+   - Purpose unknown
+
+### Next Steps
+
+1. **Pattern analysis**: Find record boundaries by comparing bit stream to JSON structure
+2. **Field mapping**: Determine if it's `[field, value]` pairs or more complex
+3. **Decode first entry completely**: Match all fields from JSON to bit-packed indices
+4. **Nested structures**: Figure out how objects/arrays are encoded
+5. **Implement proper parser**: Update C code to read bit-packed instead of TAG-based
+
+### Files to Study
+
+- `/home/polar/Documents/Projects/github.com/monokrome/bl4/src/bl4-ncs/src/bit_reader.rs` - Working bit reader
+- `/home/polar/Documents/Projects/github.com/monokrome/bl4/src/bl4-ncs/src/parser/binary.rs` - Their binary parser (for simple formats)
+- `/home/polar/Documents/Projects/github.com/monokrome/ncs.c/share/reference/Nexus-Data-inv0.json` - Cr4nkSt4r's JSON output
+- `/tmp/decode_inv0.py` - Our decoding script
+
+### Test Files
+
+- Working: `/home/polar/Documents/Borderlands 4/ncsdata/pakchunk0-Windows_0_P/Nexus-Data-inv0.bin`
+- Format: abcehijl
+- Strings: 3341 (12 bits per index)
+- Binary offset: 0x12b2b
+- Size: 161188 bytes total
+
+## Lessons Learned
+
+1. **Don't assume**: The bytes looked like ASCII tags, so we assumed they were. Wrong.
+2. **Check existing work**: The bl4 Rust project had bit_reader.rs all along - we should have studied it earlier
+3. **Fresh perspective helps**: Switching from Rust to C forced us to look at raw bytes differently
+4. **Work backwards**: Cr4nkSt4r's JSON output was the key - compare binary to known output
+5. **Bit-packing is common**: Many game formats use bit-packing for size optimization
