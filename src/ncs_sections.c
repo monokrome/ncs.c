@@ -196,9 +196,6 @@ int ncs_parse_binary(ncs_file_t *ncs) {
     ncs->binary.offset = ncs->header.binary_offset;
     ncs->binary.size = ncs->size - ncs->header.binary_offset;
 
-    /* Parse lookup table (if present) at start of binary section */
-    ncs_parse_lookup_table(ncs);
-
     /* Allocate initial tag array */
     size_t capacity = 10000;
     ncs->binary.tags = calloc(capacity, sizeof(ncs_tag_t));
