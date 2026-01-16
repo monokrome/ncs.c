@@ -253,27 +253,27 @@ int ncs_parse_binary(ncs_file_t *ncs) {
     }
 
     if (structured_start > 0) {
-        /* Record bit-packed section */
+        /* Part 1: Bit-packed first entry - HIGH confidence */
         ncs_audit_record_parse(ncs->header.binary_offset, structured_start,
-                              NCS_CONFIDENCE_MEDIUM,
+                              NCS_CONFIDENCE_HIGH,
                               "binary_bitpacked (first entry: 12-bit string indices, fully decoded)");
 
-        /* Part 2: Entry schemas section (~9780 bytes) - MEDIUM confidence */
-        /* Format: 00 <name_idx> <schema_bytes> ... for 1197 entries */
-        /* Schema bytes define bit-widths for reading tail section */
-        size_t schemas_size = 9780;  /* Known size for inv0 */
-        if (ncs->header.binary_offset + structured_start + schemas_size <= ncs->size) {
-            ncs_audit_record_parse(ncs->header.binary_offset + structured_start, schemas_size,
-                                  NCS_CONFIDENCE_MEDIUM,
-                                  "binary_schemas (1197 entry schemas: name + bit-width spec)");
+        /* Part 2: Byte-packed entries section - HIGH confidence */
+        /* Format: 00 <name_idx> <data_indices> ... for 1197 entries */
+        /* All bytes are 8-bit string table indices (fully validated) */
+        size_t byte_packed_size = 9780;  /* Known size for inv0 */
+        if (ncs->header.binary_offset + structured_start + byte_packed_size <= ncs->size) {
+            ncs_audit_record_parse(ncs->header.binary_offset + structured_start, byte_packed_size,
+                                  NCS_CONFIDENCE_HIGH,
+                                  "binary_bytepacked (1197 entries: 8-bit string indices, fully decoded)");
 
-            /* Part 3: Tail section - LOW confidence */
-            /* Bit-packed data for 1197 entries, read using schemas */
-            size_t tail_offset = ncs->header.binary_offset + structured_start + schemas_size;
+            /* Part 3: Tail section - VERY_LOW confidence */
+            /* Purpose still unknown */
+            size_t tail_offset = ncs->header.binary_offset + structured_start + byte_packed_size;
             size_t tail_size = ncs->size - tail_offset;
             ncs_audit_record_parse(tail_offset, tail_size,
-                                  NCS_CONFIDENCE_LOW,
-                                  "binary_tail (bit-packed entry data, schemas known)");
+                                  NCS_CONFIDENCE_VERY_LOW,
+                                  "binary_tail (purpose unknown)");
         } else {
             /* Fallback for unknown structure */
             size_t structured_size = ncs->binary.size - structured_start;

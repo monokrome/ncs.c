@@ -47,6 +47,14 @@ typedef struct {
     size_t *offsets;         /* Offset of each string in file */
 } ncs_string_table_t;
 
+/* Bit reader for binary sections */
+typedef struct {
+    const uint8_t *data;     /* Data buffer */
+    size_t size;             /* Size of buffer */
+    size_t byte_pos;         /* Current byte position */
+    int bit_pos;             /* Current bit position (0-7) */
+} ncs_bit_reader_t;
+
 /* OBSOLETE: Tag types in binary section
  *
  * WARNING: This interpretation was proven WRONG (2026-01-15)
@@ -129,6 +137,12 @@ int ncs_parse_format_marker(ncs_file_t *ncs);
 int ncs_parse_metadata(ncs_file_t *ncs);
 int ncs_parse_strings(ncs_file_t *ncs, size_t max_strings);
 int ncs_parse_binary(ncs_file_t *ncs);
+
+/* Bit reader functions */
+void ncs_bit_reader_init(ncs_bit_reader_t *reader, const uint8_t *data, size_t size);
+uint32_t ncs_bit_reader_read(ncs_bit_reader_t *reader, int n);
+int ncs_bit_reader_has_bits(ncs_bit_reader_t *reader, int n);
+size_t ncs_bit_reader_tell(ncs_bit_reader_t *reader);
 
 /* Analysis functions */
 void ncs_analyze_complete(const ncs_file_t *ncs);
