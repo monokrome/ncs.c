@@ -80,11 +80,13 @@ int ncs_parse_dependencies(ncs_file_t *ncs) {
     ncs->deps.count = idx;
     ncs->deps.end_offset = pos;
 
-    /* Only record bytes we actually parsed (found dependencies in)
-     * If we don't understand the data, leave it as unread gap in audit */
+    /* Record parsed dependencies - MEDIUM confidence: we extract names and know they're dependencies,
+     * but don't fully understand their purpose or how they're used */
     if (ncs->deps.count > 0 && ncs->deps.end_offset > ncs->deps.start_offset) {
-        ncs_audit_record_read(ncs->deps.start_offset,
-                             ncs->deps.end_offset - ncs->deps.start_offset);
+        ncs_audit_record_parse(ncs->deps.start_offset,
+                              ncs->deps.end_offset - ncs->deps.start_offset,
+                              NCS_CONFIDENCE_MEDIUM,
+                              "dependencies (names extracted, purpose partially known)");
     }
 
     return 0;
@@ -114,7 +116,8 @@ int ncs_parse_format_marker(ncs_file_t *ncs) {
                 ncs->header.marker.marker[0] = data[i];
                 ncs->header.marker.marker[1] = data[i + 1];
                 ncs->header.marker.marker[2] = data[i + 2];
-                ncs_audit_record_read(i, 3);
+                ncs_audit_record_parse(i, 3, NCS_CONFIDENCE_MEDIUM,
+                                      "format_marker (3-byte pattern before format code)");
                 return 0;
             }
         }
@@ -149,7 +152,8 @@ int ncs_parse_metadata(ncs_file_t *ncs) {
     if (!ncs->header.metadata.data) return -1;
 
     memcpy(ncs->header.metadata.data, ncs->data + meta_start, meta_size);
-    ncs_audit_record_read(meta_start, meta_size);
+    ncs_audit_record_parse(meta_start, meta_size, NCS_CONFIDENCE_VERY_LOW,
+                          "metadata (bytes extracted, meaning unknown)");
 
     return 0;
 }
@@ -233,8 +237,10 @@ int ncs_parse_binary(ncs_file_t *ncs) {
 
     ncs->binary.tag_count = tag_count;
 
-    /* Record binary section read */
-    ncs_audit_record_read(ncs->header.binary_offset, ncs->binary.size);
+    /* Record binary section - VERY_LOW confidence: we find TAG markers but don't parse payloads */
+    ncs_audit_record_parse(ncs->header.binary_offset, ncs->binary.size,
+                          NCS_CONFIDENCE_VERY_LOW,
+                          "binary_section (TAG markers found, payloads not parsed)");
 
     return 0;
 }

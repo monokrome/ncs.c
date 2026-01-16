@@ -109,8 +109,8 @@ static void merge_ranges(void) {
         size_t current_end = current->offset + current->length;
         size_t next_end = next->offset + next->length;
 
-        /* Check if ranges overlap or are adjacent */
-        if (next->offset <= current_end) {
+        /* Check if ranges overlap (not just adjacent) */
+        if (next->offset < current_end) {
             /* Merge: extend current range if needed */
             if (next_end > current_end) {
                 current->length = next_end - current->offset;
