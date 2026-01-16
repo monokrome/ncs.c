@@ -237,10 +237,39 @@ int ncs_parse_binary(ncs_file_t *ncs) {
 
     ncs->binary.tag_count = tag_count;
 
-    /* Record binary section - LOW confidence: we know it's bit-packed indices but can't decode grammar yet */
-    ncs_audit_record_parse(ncs->header.binary_offset, ncs->binary.size,
-                          NCS_CONFIDENCE_LOW,
-                          "binary_section (bit-packed string indices, grammar unknown)");
+    /* Binary section has TWO parts with different confidence levels */
+
+    /* Part 1: Bit-packed indices section (~161 bytes for inv0) - LOW confidence */
+    /* We know it's 12-bit packed string indices but don't know the grammar */
+    /* Find where structured section starts (marked by 0x28 separator) */
+    size_t structured_start = 0;
+    size_t binary_start = ncs->header.binary_offset;
+
+    for (size_t i = 16; i < ncs->binary.size && i < 512; i++) {
+        if (data[binary_start + i] == 0x28) {
+            structured_start = i;
+            break;
+        }
+    }
+
+    if (structured_start > 0) {
+        /* Record bit-packed section */
+        ncs_audit_record_parse(ncs->header.binary_offset, structured_start,
+                              NCS_CONFIDENCE_LOW,
+                              "binary_bitpacked (12-bit string indices, grammar unknown)");
+
+        /* Part 2: Structured section (rest) - VERY_LOW confidence */
+        /* We know it uses 0x28 separators but don't understand the encoding */
+        size_t structured_size = ncs->binary.size - structured_start;
+        ncs_audit_record_parse(ncs->header.binary_offset + structured_start, structured_size,
+                              NCS_CONFIDENCE_VERY_LOW,
+                              "binary_structured (0x28 separators, encoding unknown)");
+    } else {
+        /* No separator found, mark entire section as very low confidence */
+        ncs_audit_record_parse(ncs->header.binary_offset, ncs->binary.size,
+                              NCS_CONFIDENCE_VERY_LOW,
+                              "binary_section (encoding unknown)");
+    }
 
     return 0;
 }
