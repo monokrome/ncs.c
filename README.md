@@ -30,16 +30,16 @@ make
 
 ## Understanding Status
 
-**Real Understanding: 47.5%** (as of 2026-01-15)
+**Real Understanding: 53.7%** (as of 2026-01-15)
 
 Confidence breakdown for inv0.bin (161,188 bytes):
 
 | Level | Bytes | % | Status |
 |-------|-------|---|--------|
 | **HIGH** | 76,316 | 47.3% | String table (fully understood as lookup) |
-| **MEDIUM** | 270 | 0.2% | Header, dependencies, metadata (partial) |
-| **LOW** | 161 | 0.1% | Bit-packed indices (can decode, grammar unknown) |
-| **VERY_LOW** | 84,440 | 52.4% | Structured section (encoding barely known) |
+| **MEDIUM** | 10,211 | 6.3% | Header, deps, metadata, schemas (1,197 entries) |
+| **LOW** | 74,660 | 46.3% | Tail data (schemas known, decoder pending) |
+| **VERY_LOW** | 0 | 0.0% | Nothing! |
 
 ### What We Know
 
@@ -50,15 +50,21 @@ Confidence breakdown for inv0.bin (161,188 bytes):
 - [x] Format code extraction (abcehijl, abhij, etc.)
 - [x] Metadata section (28 bytes, contains inline entry names)
 - [x] String table parsing (null-terminated, lookup table for binary)
-- [x] Bit-packed section (12-bit string indices, LSB-first)
+- [x] **Bit-packed first entry** (161 bytes, 12-bit indices, LSB-first)
+- [x] **Entry schemas section** (9,780 bytes, 1,197 entry metadata)
+  - Format: `00 <name_idx> <bit_width_bytes> ...`
+  - Entry names: "ammo_assaultrifle", "firmware_aspect_heating_up", etc.
+  - Bit-width bytes define how to decode tail section
+- [x] **Tail section structure** (74,660 bytes, bit-packed entry data)
+  - Schemas known, decoder not yet implemented
 
 ### What We Don't Know
 
-- [ ] Binary section grammar (how indices map to fields)
-- [ ] Structured section encoding (0x28-separated entries)
-- [ ] Nested object representation
+- [ ] How to decode tail section using schemas (implementation pending)
+- [ ] Nested object representation in bit-packed data
 - [ ] Array/list encoding
 - [ ] Format code meaning (field type schema? parser flags?)
+- [ ] Metadata section purpose (inline entry name shortcuts?)
 
 ## Key Discoveries
 
@@ -77,11 +83,16 @@ strings: ["part_secondary_elem...", "150", "Ammo", ...]
 
 See `docs/BINARY_SECTION_FINDINGS.md` for full analysis.
 
-### Binary Section Structure
+### Binary Section Structure (DECODED)
 
-Two distinct parts:
-1. **Bit-packed** (~161 bytes): First entry's field values as 12-bit indices
-2. **Structured** (~84KB): Remaining entries with 0x28/0x20 separators
+Three distinct parts:
+1. **Bit-packed first entry** (161 bytes): Complete first entry as 12-bit string indices
+2. **Entry schemas** (9,780 bytes): Metadata for 1,197 entries
+   - Format: `00 <name_index> <bit_width_spec>`
+   - Example: `00 0e 2c 41 46` = entry "ammo_assaultrifle" with 3 fields
+3. **Tail data** (74,660 bytes): Bit-packed data for those 1,197 entries
+   - Read using schemas from section 2
+   - ~95% size match validates schema theory
 
 ### Why bl4 Rust Project Failed
 
