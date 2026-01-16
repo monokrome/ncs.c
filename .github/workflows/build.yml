@@ -13,16 +13,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
         include:
           - os: ubuntu-latest
             artifact_name: ncs-linux-x64
+            exe_name: ncs
             lib_name: libncs.a
           - os: macos-latest
             artifact_name: ncs-macos-x64
+            exe_name: ncs
             lib_name: libncs.a
           - os: windows-latest
             artifact_name: ncs-windows-x64.exe
+            exe_name: ncs.exe
             lib_name: ncs.lib
 
     runs-on: ${{ matrix.os }}
@@ -30,65 +32,46 @@ jobs:
     steps:
     - uses: actions/checkout@v4
 
-    - name: Install dependencies (Ubuntu)
-      if: runner.os == 'Linux'
+    - name: Build with Make (Unix)
+      if: runner.os != 'Windows'
       run: |
-        sudo apt-get update
-        sudo apt-get install -y build-essential cmake
+        make clean
+        make
 
-    - name: Install dependencies (macOS)
-      if: runner.os == 'macOS'
-      run: |
-        brew install cmake
-
-    - name: Install dependencies (Windows)
+    - name: Setup MSVC (Windows)
       if: runner.os == 'Windows'
       uses: ilammy/msvc-dev-cmd@v1
 
-    - name: Create build directory
-      run: cmake -E make_directory ${{github.workspace}}/build
-
-    - name: Configure CMake (Unix)
-      if: runner.os != 'Windows'
-      working-directory: ${{github.workspace}}/build
-      run: |
-        cmake .. \
-          -DCMAKE_BUILD_TYPE=Release \
-          -DCMAKE_C_FLAGS="-static" \
-          -DCMAKE_EXE_LINKER_FLAGS="-static"
-
-    - name: Configure CMake (Windows)
+    - name: Build with CMake (Windows)
       if: runner.os == 'Windows'
-      working-directory: ${{github.workspace}}/build
       run: |
+        mkdir build
+        cd build
         cmake .. -DCMAKE_BUILD_TYPE=Release
+        cmake --build . --config Release
 
-    - name: Build
-      working-directory: ${{github.workspace}}/build
-      run: cmake --build . --config Release
-
-    - name: Run tests
-      working-directory: ${{github.workspace}}/build
+    - name: Verify build (Unix)
+      if: runner.os != 'Windows'
       run: |
-        # Test that the binary was built
-        if [ -f "ncs" ] || [ -f "ncs.exe" ]; then
-          echo "Binary built successfully"
-        else
-          echo "Binary not found"
-          exit 1
-        fi
-      shell: bash
+        ls -lh ncs
+        ./ncs --help || echo "Binary built but help failed"
+
+    - name: Verify build (Windows)
+      if: runner.os == 'Windows'
+      run: |
+        dir build\Release\ncs.exe
+        build\Release\ncs.exe --help || echo "Binary built but help failed"
+      shell: cmd
 
     - name: Package artifacts (Unix)
       if: runner.os != 'Windows'
       run: |
         mkdir -p dist
-        cp build/ncs dist/${{ matrix.artifact_name }}
-        cp build/libncs.a dist/${{ matrix.lib_name }}
+        cp ncs dist/${{ matrix.artifact_name }}
         cp include/ncs.h dist/
         cp README.md dist/
         cp LICENSE dist/
-        tar -czf ${{ matrix.artifact_name }}.tar.gz -C dist .
+        cd dist && tar -czf ../${{ matrix.artifact_name }}.tar.gz *
 
     - name: Package artifacts (Windows)
       if: runner.os == 'Windows'
@@ -99,7 +82,7 @@ jobs:
         copy include\ncs.h dist\
         copy README.md dist\
         copy LICENSE dist\
-        tar -czf ${{ matrix.artifact_name }}.tar.gz -C dist .
+        cd dist && tar -czf ..\${{ matrix.artifact_name }}.tar.gz *
       shell: cmd
 
     - name: Upload artifacts
@@ -123,6 +106,11 @@ jobs:
       uses: actions/download-artifact@v4
       with:
         path: artifacts
+
+    - name: List artifacts
+      run: |
+        echo "Downloaded artifacts:"
+        find artifacts -type f
 
     - name: Create Release
       uses: softprops/action-gh-release@v1
