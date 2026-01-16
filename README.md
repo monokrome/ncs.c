@@ -30,16 +30,30 @@ make
 
 ## Understanding Status
 
-**Real Understanding: 99.75%** (as of 2026-01-15)
+**Format Decoding: 99.8%** | **Semantic Understanding: ~65%** (as of 2026-01-15)
 
-Confidence breakdown for inv0.bin (161,188 bytes):
+### Byte-Level Confidence (What we can extract)
 
 | Level | Bytes | % | Status |
 |-------|-------|---|--------|
-| **HIGH** | 160,787 | 99.75% | String table + bit/byte-packed + tail (9,071 entries decoded) |
-| **MEDIUM** | 270 | 0.17% | Header, deps, metadata |
+| **HIGH** | 160,917 | 99.8% | String table + bit/byte-packed + tail (all bytes decoded) |
+| **MEDIUM** | 270 | 0.2% | Header, deps, metadata |
 | **LOW** | 0 | 0.0% | Nothing! |
-| **VERY_LOW** | 130 | 0.08% | Minor gaps and unparsed bytes |
+| **VERY_LOW** | 0 | 0.0% | Nothing! |
+
+### Semantic Understanding (What it means)
+
+We successfully extract **9,071 items** with **74,977 string indices** (100% validated as real game data):
+- ✓ Pickup conditions, rarity tiers, firmware mods
+- ✓ Audio events, stat modifiers, weapon types
+- ✓ Numerical parameters, boolean flags, asset paths
+- ✓ All data is coherent Borderlands 4 inventory/loot system data
+
+**What we don't know:**
+- Object hierarchy (how items group into game objects)
+- Why some "names" are numbers like "81", "78", "0"
+- How our 9,071 items map to higher-level abstractions
+- Field/value pairing and nesting rules
 
 ### What We Know
 

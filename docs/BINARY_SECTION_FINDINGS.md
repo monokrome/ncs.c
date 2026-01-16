@@ -2,20 +2,40 @@
 
 ## Date: 2026-01-15
 
-## Current Understanding: 99.8%
+## Current Understanding
 
-**Honest confidence assessment** (inv0.bin: 161,188 bytes):
+**Format Decoding: 99.8%** | **Semantic Understanding: ~65%**
 
-| Level | Bytes | % | What We Know |
-|-------|-------|---|--------------|
-| **HIGH** | 160,917 | 99.8% | Complete format decoded: string table + bit/byte-packed + tail (9,071 entries) |
+### Byte-Level Extraction (inv0.bin: 161,188 bytes)
+
+| Level | Bytes | % | What We Can Extract |
+|-------|-------|---|---------------------|
+| **HIGH** | 160,917 | 99.8% | All bytes decoded: string table + bit/byte-packed + tail |
 | **MEDIUM** | 270 | 0.2% | Header, deps, metadata (partially understood) |
 | **LOW** | 0 | 0.0% | Nothing! |
 | **VERY_LOW** | 0 | 0.0% | Nothing! |
 
-**Real understanding: 99.8%** (HIGH confidence only)
+**BREAKTHROUGH (2026-01-15)**: The "unknown tail section" is actually **51 more sections of byte-packed entries**! Same format as the main byte-packed section. Decoded 7,873 items with 66,296 string indices (100% validated).
 
-**BREAKTHROUGH (2026-01-15)**: The "unknown tail section" is actually **51 more sections of byte-packed entries**! Same format as the main byte-packed section. Decoded 7,873 entries with 66,296 string indices (100% validated). We went from 53.7% to 99.8% understanding in one discovery!
+### Data Validation
+
+We extract **9,071 items** with **74,977 string indices** (100% validation):
+- ✓ All indices resolve to valid strings
+- ✓ Content is coherent game data (pickup conditions, rarities, mods, stats, etc.)
+- ✓ No corruption, no invalid references, no random data
+
+**The format decoding is correct.**
+
+### Semantic Gap
+
+What we're **NOT sure about yet:**
+- **Object model**: How do 9,071 items group into game objects?
+- **Number-named items**: Why are some item "names" like "81", "78", "0"?
+  - Are these serialization IDs? Field type markers?
+- **Hierarchy**: Entry > Field > Value structure unclear
+- **Abstraction mapping**: How does low-level data compose into high-level game objects?
+
+We have **correct data at an uncertain abstraction level**.
 
 ## Critical Discovery: Binary Section is Bit-Packed String Indices
 
@@ -395,11 +415,43 @@ The binary section has **three parts**, all using string table indices:
 ✓ Sections separated by `00 00` terminators
 ✓ 100% validation across all 74,977 indices
 
+### Semantic Validation (2026-01-15)
+
+**Question**: Is the parsed data actually correct, or just technically valid?
+
+Analyzed the semantic content of parsed items. Found coherent Borderlands 4 game data:
+
+**Data Categories Present:**
+- ✓ **Pickup conditions**: `ammo_shotgun_not_full`, `ammo_pistol_not_full`, `ammo_sniper_not_full`
+- ✓ **Rarity tiers**: `00_ammo`, `01_common`, `02_uncommon`, `03_rare`, `04_epic`, `05_legendary`
+- ✓ **Firmware/mods**: `fw_airstrike`, `fw_bullets_to_spare`, `firmware_godkiller_weight`
+- ✓ **Audio events**: `IO_Pickups_Shared.IO_Pickup_OnPickup_Ammo`
+- ✓ **Stat types**: `cm_stat_weapon_damage`, `passive_points`, `stat_group1`
+- ✓ **Methods**: `SelfAndSubs`, `PostAdd`
+- ✓ **Weapon types**: `Assault Rifle`
+- ✓ **Boolean values**: `true`, `false`
+- ✓ **Numerical params**: `0.000000`, `90.000000`, `10.000000`
+- ✓ **UI prompts**: `UsePrompt_AmmoFull`
+- ✓ **Asset paths**: `/Game/World/Interactives/Pickups/...`, `/Script/OakGame.ClassMod`
+
+**Conclusion**: The data is REAL and CORRECT. Format decoding is working.
+
+**Example parsed item** (semantically meaningful):
+```
+Name: "pickup_attr_effects"
+Data: ["ammo_shotgun_not_full", "action_skill_mod", "SelfAndSubs", "73", ...]
+```
+
 ### What We Still Need to Understand
 
-- Field name/value mapping (which indices are names vs values?)
-- Nested object encoding
-- Array/list representation
-- Format code meaning (abcehijl vs abhij, etc.)
-- Header uint64 values purpose
+- **Object model**: How do 9,071 items compose into game objects?
+- **Number-named items**: What do names like "81", "78", "0" represent?
+  - Serialization IDs? Field type markers? Enum values?
+- **Field/value structure**: How to interpret each item
+  - Is "pickup_attr_effects" a field name with data as values?
+  - Or an object type with data as properties?
+- **Hierarchy and nesting**: How are nested objects encoded?
+- **Array representation**: How are lists encoded in the flat index stream?
+- **Format code meaning**: What do letters in "abcehijl" represent?
+- **Header uint64 values**: Purpose of initial 16 bytes
 
