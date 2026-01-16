@@ -29,14 +29,14 @@ jobs:
             arch: arm64
 
           # macOS x64 (Intel)
-          - os: macos-12
+          - os: macos-15-intel
             artifact_name: ncs-macos-x64
             exe_name: ncs
             lib_name: libncs.a
             arch: x64
 
           # macOS ARM64 (Apple Silicon)
-          - os: macos-14
+          - os: macos-15
             artifact_name: ncs-macos-arm64
             exe_name: ncs
             lib_name: libncs.a
@@ -62,14 +62,14 @@ jobs:
         sudo apt-get install -y gcc-aarch64-linux-gnu
 
     # Build with Make (Unix native builds)
-    - name: Build with Make (Unix x64/macOS ARM64)
-      if: runner.os != 'Windows' && matrix.arch != 'arm64' || (runner.os == 'macOS' && matrix.arch == 'arm64')
+    - name: Build with Make (Unix x64/macOS)
+      if: runner.os != 'Windows' && (matrix.arch == 'x64' || runner.os == 'macOS')
       run: |
         make clean
         make
 
     # Cross-compile for Linux ARM64
-    - name: Cross-compile for ARM64
+    - name: Cross-compile for Linux ARM64
       if: matrix.arch == 'arm64' && runner.os == 'Linux'
       run: |
         make clean
