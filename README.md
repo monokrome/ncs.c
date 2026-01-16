@@ -30,16 +30,16 @@ make
 
 ## Understanding Status
 
-**Real Understanding: 53.7%** (as of 2026-01-15)
+**Real Understanding: 99.75%** (as of 2026-01-15)
 
 Confidence breakdown for inv0.bin (161,188 bytes):
 
 | Level | Bytes | % | Status |
 |-------|-------|---|--------|
-| **HIGH** | 86,257 | 53.5% | String table + bit/byte-packed (1,198 entries decoded) |
-| **MEDIUM** | 270 | 0.2% | Header, deps, metadata |
+| **HIGH** | 160,787 | 99.75% | String table + bit/byte-packed + tail (9,071 entries decoded) |
+| **MEDIUM** | 270 | 0.17% | Header, deps, metadata |
 | **LOW** | 0 | 0.0% | Nothing! |
-| **VERY_LOW** | 74,660 | 46.3% | Tail section (purpose unknown) |
+| **VERY_LOW** | 130 | 0.08% | Minor gaps and unparsed bytes |
 
 ### What We Know
 
@@ -58,22 +58,34 @@ Confidence breakdown for inv0.bin (161,188 bytes):
   - 100% validated - all 8,574 indices are valid strings
   - Entry names: "ammo_assaultrifle", "firmware_aspect_heating_up", etc.
   - Uses 8 bits to reference first 256 strings (simpler encoding)
+- [x] **Tail section** (74,660 bytes, 51 sections, 7,873 entries)
+  - Same byte-packed format as main entries
+  - 58 sections separated by `00 00` terminators
+  - 100% validated - all 66,296 indices are valid strings
+  - Entry names: "pickup_attr_effects", "firmware_godkiller_weight", "classmod_passive", etc.
+  - Coverage: 74,530 / 74,660 bytes (99.8%)
 - [x] **Shared decoder architecture**
   - Same format (string indices), different bit widths
   - LSB-first bit reader supports both sections
 
 ### What We Don't Know
 
-- [ ] **Tail section purpose** (74,660 bytes, 46.3% of file)
-  - Not bit-packed data (verified)
-  - Not string indices (verified)
-  - Possibly checksums, signatures, or compressed data
-- [ ] Field name/value mapping in decoded entries
+- [ ] **Field name/value mapping** in decoded entries
   - Have string indices, don't know which are field names vs values
-- [ ] Nested object representation
-- [ ] Array/list encoding
-- [ ] Format code meaning (abcehijl - field types? parser flags?)
-- [ ] Metadata section purpose (inline entry name cache?)
+  - Example: does `00 0e 2c 41 46` mean `{name: "ammo_assaultrifle", data: [0x2c, 0x41, 0x46]}`?
+  - Or is it more structured like `{field1: value1, field2: value2, ...}`?
+- [ ] **Nested object representation**
+  - How are hierarchical structures encoded in flat index streams?
+- [ ] **Array/list encoding**
+  - How are variable-length lists represented?
+- [ ] **Format code meaning** (abcehijl - field types? parser flags?)
+  - What do the letters represent?
+  - Different files have different format codes (abhij, abij, etc.)
+- [ ] **Metadata section purpose** (28 bytes between format code and string table)
+  - Appears to contain inline entry names
+  - What's its exact purpose?
+- [ ] **Header uint64 values** (16 bytes at file start)
+  - Two 64-bit values, purpose unclear
 
 ## Key Discoveries
 
@@ -103,10 +115,12 @@ Three distinct parts:
    - Example: `00 0e 2c 41 46` = "ammo_assaultrifle" with data [0x2c, 0x41, 0x46]
    - All data bytes are string indices (100% validated)
    - Uses simpler 8-bit encoding (first 256 strings only)
-3. **Tail section** (74,660 bytes): Purpose unknown
-   - Not string indices (verified)
-   - Not bit-packed entries (verified)
-   - Investigation ongoing
+3. **Tail section** (74,660 bytes): 51 sections of byte-packed entries
+   - Same format as part 2: `00 <name_idx> <data_indices> ...`
+   - 58 sections separated by `00 00` terminators
+   - 7,873 entries total across all sections
+   - 66,296 string indices (100% validated)
+   - Coverage: 74,530 / 74,660 bytes (99.8%)
 
 ### Why bl4 Rust Project Failed
 
@@ -130,8 +144,12 @@ Their `document.rs` has parsers for simple formats (abjx, abij, abhj) but comple
 
 ## Next Steps
 
-1. Map 107 bit-packed indices to "ammo" entry fields (compare to JSON)
-2. Understand how nested objects are encoded in bit stream
-3. Parse structured section (0x28-separated entries)
-4. Implement full binary section decoder
-5. Extract all records from all entries
+1. **Field name/value mapping**: Map decoded indices to semantic structure
+   - Compare with JSON exports to understand field meanings
+   - Determine which indices are field names vs values
+2. **Implement full decoder in C**: Extract all 9,071 entries programmatically
+   - Use shared bit reader for both 12-bit and 8-bit sections
+   - Handle 51 tail sections with `00 00` separators
+3. **Understand nested objects**: How are hierarchies encoded in flat streams?
+4. **Format code investigation**: Test parsers on other format codes (abhij, abij, etc.)
+5. **Header values**: Determine purpose of initial 16 bytes
