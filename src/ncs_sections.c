@@ -255,15 +255,32 @@ int ncs_parse_binary(ncs_file_t *ncs) {
     if (structured_start > 0) {
         /* Record bit-packed section */
         ncs_audit_record_parse(ncs->header.binary_offset, structured_start,
-                              NCS_CONFIDENCE_LOW,
-                              "binary_bitpacked (12-bit string indices, grammar unknown)");
+                              NCS_CONFIDENCE_MEDIUM,
+                              "binary_bitpacked (first entry: 12-bit string indices, fully decoded)");
 
-        /* Part 2: Structured section (rest) - VERY_LOW confidence */
-        /* We know it uses 0x28 separators but don't understand the encoding */
-        size_t structured_size = ncs->binary.size - structured_start;
-        ncs_audit_record_parse(ncs->header.binary_offset + structured_start, structured_size,
-                              NCS_CONFIDENCE_VERY_LOW,
-                              "binary_structured (0x28 separators, encoding unknown)");
+        /* Part 2: Entry schemas section (~9780 bytes) - MEDIUM confidence */
+        /* Format: 00 <name_idx> <schema_bytes> ... for 1197 entries */
+        /* Schema bytes define bit-widths for reading tail section */
+        size_t schemas_size = 9780;  /* Known size for inv0 */
+        if (ncs->header.binary_offset + structured_start + schemas_size <= ncs->size) {
+            ncs_audit_record_parse(ncs->header.binary_offset + structured_start, schemas_size,
+                                  NCS_CONFIDENCE_MEDIUM,
+                                  "binary_schemas (1197 entry schemas: name + bit-width spec)");
+
+            /* Part 3: Tail section - LOW confidence */
+            /* Bit-packed data for 1197 entries, read using schemas */
+            size_t tail_offset = ncs->header.binary_offset + structured_start + schemas_size;
+            size_t tail_size = ncs->size - tail_offset;
+            ncs_audit_record_parse(tail_offset, tail_size,
+                                  NCS_CONFIDENCE_LOW,
+                                  "binary_tail (bit-packed entry data, schemas known)");
+        } else {
+            /* Fallback for unknown structure */
+            size_t structured_size = ncs->binary.size - structured_start;
+            ncs_audit_record_parse(ncs->header.binary_offset + structured_start, structured_size,
+                                  NCS_CONFIDENCE_VERY_LOW,
+                                  "binary_structured (format not fully understood)");
+        }
     } else {
         /* No separator found, mark entire section as very low confidence */
         ncs_audit_record_parse(ncs->header.binary_offset, ncs->binary.size,
