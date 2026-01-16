@@ -4,10 +4,18 @@ project(ncs C)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
-# Compiler flags
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -Wextra")
-set(CMAKE_C_FLAGS_DEBUG "-g -O0")
-set(CMAKE_C_FLAGS_RELEASE "-O2")
+# Compiler flags - different for MSVC vs GCC/Clang
+if(MSVC)
+    # MSVC flags
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} /W3")
+    set(CMAKE_C_FLAGS_DEBUG "/Od /Zi")
+    set(CMAKE_C_FLAGS_RELEASE "/O2")
+else()
+    # GCC/Clang flags
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -Wextra")
+    set(CMAKE_C_FLAGS_DEBUG "-g -O0")
+    set(CMAKE_C_FLAGS_RELEASE "-O2")
+endif()
 
 # Include directories
 include_directories(${CMAKE_SOURCE_DIR}/include)
