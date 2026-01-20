@@ -5,6 +5,10 @@
 #include <stddef.h>
 #include <stdbool.h>
 
+/* NCS file magic number: "NCS\0" in little-endian with type byte in low bits */
+#define NCS_MAGIC_MASK 0xFFFFFF00
+#define NCS_MAGIC_VALUE 0x53434E00
+
 /* Dependencies section (inv format only) */
 typedef struct {
     char **deps;             /* Array of dependency strings */
@@ -26,19 +30,33 @@ typedef struct {
     size_t offset;           /* Offset in file */
 } ncs_metadata_t;
 
-/* NCS file header structure */
+/* NCS file header structure (16 bytes) */
 typedef struct {
-    uint64_t header1;        /* First 8-byte header value */
-    uint64_t header2;        /* Second 8-byte header value */
-    char *type_name;         /* Type name (e.g., "inv", "itempoollist") */
-    size_t type_offset;      /* Offset where type name starts */
-    char *format_code;       /* Format code (e.g., "abcefhijl", "abhij") */
-    size_t format_offset;    /* Offset where format code starts */
+    /* Raw 16-byte header fields */
+    uint32_t magic;              /* 0x53434E00 | type_byte ("NCS\0" + type) */
+    uint32_t flags;              /* 0 = uncompressed, non-zero = compressed */
+    uint32_t uncompressed_size;  /* Total size after decompression */
+    uint32_t body_size;          /* Size of data following header */
+
+    /* Derived/parsed fields */
+    uint8_t type_byte;           /* Extracted from magic low byte */
+    char *type_name;             /* Type name (e.g., "inv", "itempoollist") */
+    size_t type_offset;          /* Offset where type name starts */
+    char *format_code;           /* Format code (e.g., "abcefhijl", "abhij") */
+    size_t format_offset;        /* Offset where format code starts */
     ncs_format_marker_t marker;  /* Format prefix marker */
-    ncs_metadata_t metadata; /* Metadata section */
+    ncs_metadata_t metadata;     /* Metadata section */
     size_t string_table_offset;  /* Where string table begins */
-    size_t binary_offset;    /* Where binary section begins */
+    size_t binary_offset;        /* Where binary section begins */
 } ncs_header_t;
+
+/* Payload header (16 bytes, after file header in decompressed data) */
+typedef struct {
+    uint32_t entry_count;        /* Number of top-level entries */
+    uint32_t flags;              /* Payload flags */
+    uint32_t string_bytes;       /* Total bytes in string table */
+    uint32_t reserved;           /* Reserved for future use */
+} ncs_payload_header_t;
 
 /* String table structure */
 typedef struct {
@@ -54,6 +72,108 @@ typedef struct {
     size_t byte_pos;         /* Current byte position */
     int bit_pos;             /* Current bit position (0-7) */
 } ncs_bit_reader_t;
+
+/* 2-bit operation codes for entry parsing */
+typedef enum {
+    NCS_OP_END = 0,          /* Terminate current section */
+    NCS_OP_NULL = 1,         /* Entry has null value (None) */
+    NCS_OP_NODE = 2,         /* Entry has decoded node value */
+    NCS_OP_REF = 3,          /* Entry has reference value */
+} ncs_opcode_t;
+
+/* Node kinds (from row_flags & 0x03) - maps to Unreal types */
+typedef enum {
+    NCS_KIND_NULL = 0,       /* None / uninitialized */
+    NCS_KIND_VALUE = 1,      /* Leaf value (FString/FName/FSoftObjectPath/primitive) */
+    NCS_KIND_ARRAY = 2,      /* TArray<T> */
+    NCS_KIND_STRUCT = 3,     /* UStruct / TMap */
+} ncs_kind_t;
+
+/* Value type flags for leaf nodes */
+typedef enum {
+    NCS_VFLAG_NONE = 0,
+    NCS_VFLAG_ASSET = 1 << 0,        /* Asset reference (FSoftObjectPath) */
+    NCS_VFLAG_LOCTEXT = 1 << 1,      /* Localization text (32-char hash) */
+    NCS_VFLAG_EMPTY = 1 << 2,        /* Empty value */
+    NCS_VFLAG_DIALOGUE = 1 << 3,     /* Dialogue event */
+    NCS_VFLAG_SKILL = 1 << 4,        /* Skill reference */
+} ncs_value_flags_t;
+
+/* Type table entry */
+typedef struct {
+    uint8_t flags;           /* Bits 0-1: kind, Bit 7: has_self_key */
+    uint64_t code_mask;      /* Which type codes this index supports */
+} ncs_type_entry_t;
+
+/* Type table */
+typedef struct {
+    ncs_type_entry_t *entries;
+    size_t count;
+    size_t code_count;       /* Number of type codes (from format_code length) */
+} ncs_type_table_t;
+
+/* Forward declarations for recursive structures */
+typedef struct ncs_node ncs_node_t;
+typedef struct ncs_entry ncs_entry_t;
+
+/* Asset path (FSoftObjectPath style) */
+typedef struct {
+    char *type_name;         /* Asset type (e.g., "BlueprintGeneratedClass") */
+    char *path;              /* Asset path (e.g., "/Game/Path/Asset.Asset_C") */
+} ncs_asset_path_t;
+
+/* Array value */
+typedef struct {
+    ncs_node_t *elements;
+    size_t count;
+} ncs_array_t;
+
+/* Struct/object value */
+typedef struct {
+    ncs_entry_t *entries;
+    size_t count;
+    char *self_key;          /* Optional self key (when flags & 0x80 or kind == STRUCT) */
+} ncs_object_t;
+
+/* Node value union */
+typedef union {
+    char *string;            /* KIND_VALUE: plain string value */
+    ncs_asset_path_t asset;  /* KIND_VALUE with VFLAG_ASSET: asset reference */
+    ncs_array_t array;       /* KIND_ARRAY */
+    ncs_object_t object;     /* KIND_STRUCT */
+} ncs_value_t;
+
+/* Node structure */
+struct ncs_node {
+    ncs_kind_t kind;
+    uint8_t type_index;
+    ncs_value_flags_t value_flags;
+    ncs_value_t value;
+};
+
+/* Entry structure (key-value pair) */
+struct ncs_entry {
+    char *key;
+    ncs_opcode_t opcode;
+    ncs_node_t *node;        /* NULL if opcode is NCS_OP_NULL */
+    /* Dependency entries (if present) */
+    ncs_entry_t *dep_entries;
+    size_t dep_count;
+};
+
+/* Record structure (top-level entry group) */
+typedef struct {
+    ncs_entry_t *entries;
+    size_t count;
+} ncs_record_t;
+
+/* Parsed NCS data (result of full decode) */
+typedef struct {
+    ncs_record_t *records;
+    size_t count;
+    ncs_type_table_t types;
+    ncs_payload_header_t payload_header;
+} ncs_data_t;
 
 /* OBSOLETE: Tag types in binary section
  *
@@ -144,6 +264,12 @@ uint32_t ncs_bit_reader_read(ncs_bit_reader_t *reader, int n);
 int ncs_bit_reader_has_bits(ncs_bit_reader_t *reader, int n);
 size_t ncs_bit_reader_tell(ncs_bit_reader_t *reader);
 
+/* Enhanced bit reader functions */
+int ncs_bits_required(size_t count);
+uint32_t ncs_bit_reader_read_index(ncs_bit_reader_t *reader, size_t table_size);
+int ncs_bit_reader_read_bit(ncs_bit_reader_t *reader);
+void ncs_bit_reader_align(ncs_bit_reader_t *reader);
+
 /* Analysis functions */
 void ncs_analyze_complete(const ncs_file_t *ncs);
 void ncs_print_section_map(const ncs_file_t *ncs);
@@ -200,6 +326,10 @@ const char* ncs_get_field_name(const ncs_file_t *ncs, uint32_t hash);
 int ncs_parse_lookup_table(ncs_file_t *ncs);
 int ncs_lookup_field_hash(const ncs_file_t *ncs, uint32_t hash, size_t *out_table_index);
 
+/* Audit logging - only available in debug builds or when NCS_ENABLE_AUDIT is defined */
+#if defined(NCS_ENABLE_AUDIT) || defined(DEBUG) || !defined(NDEBUG)
+#define NCS_AUDIT_AVAILABLE 1
+
 /* Audit logging types */
 typedef enum {
     NCS_CONFIDENCE_NONE = 0,
@@ -218,5 +348,50 @@ void ncs_audit_record_parse(size_t offset, size_t length,
 void ncs_audit_record_read(size_t offset, size_t length); /* Legacy - use record_parse */
 void ncs_audit_report(size_t file_size);
 void ncs_audit_cleanup(void);
+
+#else
+#define NCS_AUDIT_AVAILABLE 0
+
+/* No-op stubs when audit is disabled */
+#define ncs_audit_enable() ((void)0)
+#define ncs_audit_disable() ((void)0)
+#define ncs_audit_is_enabled() (0)
+#define ncs_audit_record_parse(offset, length, confidence, description) ((void)0)
+#define ncs_audit_record_read(offset, length) ((void)0)
+#define ncs_audit_report(file_size) ((void)0)
+#define ncs_audit_cleanup() ((void)0)
+
+#endif /* NCS_ENABLE_AUDIT */
+
+/* Type table functions */
+int ncs_parse_type_table(ncs_bit_reader_t *reader, const char *format_code,
+                         ncs_type_table_t *table);
+void ncs_free_type_table(ncs_type_table_t *table);
+int ncs_type_has_self_key(const ncs_type_table_t *table, uint8_t type_index);
+
+/* Decoder functions */
+int ncs_decode_data(ncs_file_t *ncs, ncs_data_t *data);
+ncs_node_t *ncs_decode_node(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
+                            const ncs_type_table_t *types);
+int ncs_decode_value(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
+                     ncs_node_t *node);
+int ncs_decode_array(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
+                     const ncs_type_table_t *types, ncs_node_t *node);
+int ncs_decode_struct(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
+                      const ncs_type_table_t *types, ncs_node_t *node);
+int ncs_parse_entry(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
+                    const ncs_type_table_t *types, ncs_entry_t *entry);
+
+/* Asset path parsing (FSoftObjectPath format: TypeName'value') */
+int ncs_parse_asset_path(const char *str, ncs_asset_path_t *path);
+
+/* Memory management */
+void ncs_free_node(ncs_node_t *node);
+void ncs_free_entry(ncs_entry_t *entry);
+void ncs_free_record(ncs_record_t *record);
+void ncs_free_data(ncs_data_t *data);
+
+/* String lookup helper */
+const char *ncs_get_string(const ncs_file_t *ncs, uint32_t index);
 
 #endif /* NCS_H */

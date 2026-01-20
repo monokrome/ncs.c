@@ -12,10 +12,43 @@ int ncs_parse_header(ncs_file_t *ncs) {
 
     uint8_t *data = ncs->data;
 
-    /* Parse 16-byte header */
-    ncs->header.header1 = *(uint64_t *)(data + 0);
-    ncs->header.header2 = *(uint64_t *)(data + 8);
-    ncs_audit_record_parse(0, 16, NCS_CONFIDENCE_MEDIUM, "header (2x uint64)");
+    /* Check for NCS container magic (compressed files) */
+    uint32_t potential_magic = *(uint32_t *)(data + 0);
+
+    if ((potential_magic & NCS_MAGIC_MASK) == NCS_MAGIC_VALUE) {
+        /* This is a compressed NCS container file */
+        ncs->header.magic = potential_magic;
+        ncs->header.flags = *(uint32_t *)(data + 4);
+        ncs->header.uncompressed_size = *(uint32_t *)(data + 8);
+        ncs->header.body_size = *(uint32_t *)(data + 12);
+        ncs->header.type_byte = ncs->header.magic & 0xFF;
+
+        if (ncs->header.flags != 0) {
+            fprintf(stderr, "Compressed NCS container (flags=0x%08x)\n",
+                    ncs->header.flags);
+            fprintf(stderr, "Decompress the file first before parsing\n");
+            fprintf(stderr, "Expected uncompressed size: %u bytes\n",
+                    ncs->header.uncompressed_size);
+            return -1;
+        }
+
+        ncs_audit_record_parse(0, 16, NCS_CONFIDENCE_HIGH,
+                              "ncs_container_header (magic, flags, sizes)");
+
+        /* Skip container header, continue parsing from offset 16 */
+        /* (Uncompressed container - payload follows directly) */
+    } else {
+        /* This is a raw decompressed payload (no NCS container header) */
+        /* The first 16 bytes are part of the payload, not a container header */
+        ncs->header.magic = 0;
+        ncs->header.flags = 0;
+        ncs->header.uncompressed_size = (uint32_t)ncs->size;
+        ncs->header.body_size = (uint32_t)ncs->size;
+        ncs->header.type_byte = 0;
+
+        ncs_audit_record_parse(0, 0, NCS_CONFIDENCE_HIGH,
+                              "raw_payload (no container header)");
+    }
 
     /* Find type name (starts at offset 0x10 or 0x11) */
     size_t pos = 16;
@@ -45,11 +78,19 @@ int ncs_parse_header(ncs_file_t *ncs) {
     pos = type_end + 1;
 
     /* Search for known format codes directly */
+    /* Format codes are lowercase letter sequences starting with "ab" */
     const char *known_formats[] = {
-        "abcefhijl", "abcefhij", "abcefij", "abcehijl", "abchjl",
-        "abefhijl", "abefij", "abehijl", "abehij", "abehj", "abeijl", "abeijlm", "abeij", "abej",
-        "abfhij", "abfij", "abfj", "abhij", "abhj", "abij", "abijl",
-        "abjlp", "abjlpe", "abjl", "abjx",
+        /* Long codes first (greedy match) */
+        "abcefhijlm", "abcefhijl", "abcefhij", "abcefijm", "abcefij", "abcefjm", "abceij",
+        "abcehijl", "abchjlm", "abchjl",
+        "abdhijlm",
+        "abefhijlm", "abefhijl", "abefhij", "abefijlm", "abefijm", "abefijl", "abefij", "abefjm", "abefj", "abef",
+        "abehjl", "abehijl", "abehij", "abehj",
+        "abeijlm", "abeijm", "abeijl", "abeij", "abejl", "abej",
+        "abfjm", "abfhijm", "abfhij", "abfijm", "abfij", "abfj",
+        "abhjl", "abhijlm", "abhijl", "abhij", "abhj", "abh",
+        "abijm", "abijlm", "abijl", "abij",
+        "abjmpe", "abjlpe", "abjmp", "abjlp", "abjlm", "abjl", "abjx",
         NULL
     };
 
@@ -241,14 +282,26 @@ void ncs_print_header(const ncs_file_t *ncs) {
 
     printf("=== NCS File Header ===\n");
     printf("File size: %zu bytes (0x%zx)\n", ncs->size, ncs->size);
-    printf("\nHeader values:\n");
-    printf("  Header 1 (0x00-0x07): 0x%016lx (%lu)\n",
-           ncs->header.header1, ncs->header.header1);
-    printf("  Header 2 (0x08-0x0F): 0x%016lx (%lu)\n",
-           ncs->header.header2, ncs->header.header2);
+
+    printf("\nFile header (16 bytes):\n");
+    printf("  Magic:             0x%08x", ncs->header.magic);
+    if ((ncs->header.magic & NCS_MAGIC_MASK) == NCS_MAGIC_VALUE) {
+        printf(" (valid NCS, type_byte=0x%02x)\n", ncs->header.type_byte);
+    } else {
+        printf(" (INVALID)\n");
+    }
+    printf("  Flags:             0x%08x", ncs->header.flags);
+    if (ncs->header.flags == 0) {
+        printf(" (uncompressed)\n");
+    } else {
+        printf(" (compressed)\n");
+    }
+    printf("  Uncompressed size: %u bytes\n", ncs->header.uncompressed_size);
+    printf("  Body size:         %u bytes\n", ncs->header.body_size);
 
     printf("\nType name: '%s' (offset 0x%zx)\n",
-           ncs->header.type_name, ncs->header.type_offset);
+           ncs->header.type_name ? ncs->header.type_name : "(null)",
+           ncs->header.type_offset);
 
     if (ncs->header.format_code) {
         printf("Format code: '%s' (offset 0x%zx)\n",

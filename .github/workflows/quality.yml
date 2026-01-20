@@ -1,0 +1,186 @@
+name: Code Quality
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  duplication:
+    name: Code Duplication Detection
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '20'
+
+    - name: Install jscpd
+      run: npm install -g jscpd
+
+    - name: Run duplication detection
+      run: |
+        jscpd src/ include/ \
+          --min-lines 10 \
+          --min-tokens 50 \
+          --threshold 5 \
+          --reporters "console" \
+          --format "c,c-header" \
+          --blame
+
+    - name: Check duplication threshold
+      run: |
+        RESULT=$(jscpd src/ include/ \
+          --min-lines 10 \
+          --min-tokens 50 \
+          --threshold 5 \
+          --format "c,c-header" \
+          --reporters "json" \
+          --output .)
+
+        if [ -f jscpd-report.json ]; then
+          PERCENTAGE=$(cat jscpd-report.json | jq -r '.statistics.total.percentage // 0')
+          echo "Duplication percentage: ${PERCENTAGE}%"
+
+          if (( $(echo "$PERCENTAGE > 5" | bc -l) )); then
+            echo "::error::Code duplication (${PERCENTAGE}%) exceeds threshold (5%)"
+            exit 1
+          fi
+        fi
+
+  valgrind:
+    name: Memory Leak Detection
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install valgrind
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y valgrind
+
+    - name: Build with debug symbols
+      run: |
+        make clean
+        make CFLAGS="-Wall -Wextra -std=c11 -g -O0 -Iinclude"
+
+    - name: Create test data
+      run: |
+        mkdir -p test_data
+
+        # Create a minimal valid-ish NCS file for testing
+        # Header: 16 bytes (magic=0, flags=0, sizes)
+        # Type name, format code, strings
+        python3 << 'EOF'
+        import struct
+
+        # Build a minimal test file
+        data = bytearray()
+
+        # Fake header (will be detected as raw payload format)
+        data.extend(b'\x00' * 16)
+
+        # Type name length + name
+        type_name = b'test'
+        data.append(len(type_name))
+        data.extend(type_name)
+        data.append(0)  # null terminator
+
+        # Format code
+        format_code = b'abij'
+        data.append(len(format_code))
+        data.extend(format_code)
+        data.append(0)
+
+        # A few test strings
+        strings = [b'string1', b'string2', b'test_value']
+        for s in strings:
+            data.extend(s)
+            data.append(0)
+
+        with open('test_data/minimal.bin', 'wb') as f:
+            f.write(data)
+
+        # Create an empty file for edge case testing
+        with open('test_data/empty.bin', 'wb') as f:
+            pass
+
+        # Create a tiny file
+        with open('test_data/tiny.bin', 'wb') as f:
+            f.write(b'\x00\x00\x00\x00')
+        EOF
+
+    - name: Run valgrind - help
+      run: |
+        valgrind --leak-check=full \
+                 --show-leak-kinds=all \
+                 --track-origins=yes \
+                 --error-exitcode=1 \
+                 ./ncs --help
+
+    - name: Run valgrind - missing file
+      run: |
+        valgrind --leak-check=full \
+                 --show-leak-kinds=all \
+                 --track-origins=yes \
+                 --error-exitcode=1 \
+                 ./ncs nonexistent_file.bin 2>&1 || true
+
+    - name: Run valgrind - minimal test file
+      run: |
+        valgrind --leak-check=full \
+                 --show-leak-kinds=all \
+                 --track-origins=yes \
+                 --error-exitcode=1 \
+                 ./ncs test_data/minimal.bin 2>&1 || true
+
+    - name: Run valgrind - empty file
+      run: |
+        valgrind --leak-check=full \
+                 --show-leak-kinds=all \
+                 --track-origins=yes \
+                 --error-exitcode=1 \
+                 ./ncs test_data/empty.bin 2>&1 || true
+
+    - name: Run valgrind - tiny file
+      run: |
+        valgrind --leak-check=full \
+                 --show-leak-kinds=all \
+                 --track-origins=yes \
+                 --error-exitcode=1 \
+                 ./ncs test_data/tiny.bin 2>&1 || true
+
+    - name: Run valgrind - decode flag
+      run: |
+        valgrind --leak-check=full \
+                 --show-leak-kinds=all \
+                 --track-origins=yes \
+                 --error-exitcode=1 \
+                 ./ncs -d test_data/minimal.bin 2>&1 || true
+
+    - name: Valgrind summary check
+      run: |
+        echo "Running final valgrind check with strict error detection..."
+
+        # Run valgrind and capture output
+        valgrind --leak-check=full \
+                 --show-leak-kinds=all \
+                 --errors-for-leak-kinds=definite,indirect \
+                 --error-exitcode=99 \
+                 ./ncs --help 2>&1 | tee valgrind_output.txt
+
+        EXIT_CODE=${PIPESTATUS[0]}
+
+        if [ $EXIT_CODE -eq 99 ]; then
+          echo "::error::Valgrind detected memory leaks"
+          cat valgrind_output.txt
+          exit 1
+        fi
+
+        echo "No memory leaks detected"

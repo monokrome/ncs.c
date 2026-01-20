@@ -65,15 +65,13 @@ jobs:
     - name: Build with Make (Unix x64/macOS)
       if: runner.os != 'Windows' && (matrix.arch == 'x64' || runner.os == 'macOS')
       run: |
-        make clean
-        make
+        make release
 
     # Cross-compile for Linux ARM64
     - name: Cross-compile for Linux ARM64
       if: matrix.arch == 'arm64' && runner.os == 'Linux'
       run: |
-        make clean
-        CC=aarch64-linux-gnu-gcc make
+        CC=aarch64-linux-gnu-gcc make release
 
     # Windows build
     - name: Setup MSVC (Windows)

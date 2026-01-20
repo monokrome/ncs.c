@@ -50,3 +50,35 @@ int ncs_bit_reader_has_bits(ncs_bit_reader_t *reader, int n) {
 size_t ncs_bit_reader_tell(ncs_bit_reader_t *reader) {
     return reader->byte_pos;
 }
+
+/* Calculate bits required to represent count distinct values (0 to count-1) */
+int ncs_bits_required(size_t count) {
+    if (count <= 1) return 1;
+
+    int bits = 0;
+    size_t n = count - 1;
+    while (n) {
+        bits++;
+        n >>= 1;
+    }
+    return bits;
+}
+
+/* Read variable-width index based on table size */
+uint32_t ncs_bit_reader_read_index(ncs_bit_reader_t *reader, size_t table_size) {
+    int bits = ncs_bits_required(table_size);
+    return ncs_bit_reader_read(reader, bits);
+}
+
+/* Read single bit (for sentinel-based containers) */
+int ncs_bit_reader_read_bit(ncs_bit_reader_t *reader) {
+    return ncs_bit_reader_read(reader, 1) != 0;
+}
+
+/* Align reader to next byte boundary */
+void ncs_bit_reader_align(ncs_bit_reader_t *reader) {
+    if (reader->bit_pos != 0) {
+        reader->bit_pos = 0;
+        reader->byte_pos++;
+    }
+}

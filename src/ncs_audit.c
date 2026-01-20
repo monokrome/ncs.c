@@ -2,9 +2,14 @@
  *
  * Tracks which byte ranges are PARSED (successfully extracted meaningful
  * data from) with confidence levels indicating how well we understand them.
+ *
+ * This module is only compiled when NCS_ENABLE_AUDIT, DEBUG, or !NDEBUG is defined.
  */
 
 #include "ncs.h"
+
+#if NCS_AUDIT_AVAILABLE
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -263,3 +268,5 @@ void ncs_audit_cleanup(void) {
     g_audit.capacity = 0;
     g_audit.enabled = 0;
 }
+
+#endif /* NCS_AUDIT_AVAILABLE */
