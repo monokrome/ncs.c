@@ -234,8 +234,12 @@ ncs_compress_error_t ncs_decompress_alloc(const uint8_t *src, size_t src_size,
         return NCS_COMPRESS_ERROR_INTERNAL;
     }
 
+    /*
+     * Pass expected_size (not alloc_size) to the decompressor.
+     * oozlin's Kraken_Decompress requires the exact expected output size.
+     */
     size_t decompressed_size = 0;
-    ncs_compress_error_t err = ncs_decompress(src, src_size, buffer, alloc_size,
+    ncs_compress_error_t err = ncs_decompress(src, src_size, buffer, expected_size,
                                                &decompressed_size);
     if (err != NCS_COMPRESS_OK) {
         free(buffer);
