@@ -30,6 +30,14 @@ typedef struct {
     size_t offset;           /* Offset in file */
 } ncs_metadata_t;
 
+/* Payload header (16 bytes, after file header in decompressed data) */
+typedef struct {
+    uint32_t entry_count;        /* Number of top-level entries */
+    uint32_t flags;              /* Payload flags */
+    uint32_t string_bytes;       /* Total bytes in string table */
+    uint32_t reserved;           /* Reserved for future use */
+} ncs_payload_header_t;
+
 /* NCS file header structure (16 bytes) */
 typedef struct {
     /* Raw 16-byte header fields */
@@ -48,15 +56,10 @@ typedef struct {
     ncs_metadata_t metadata;     /* Metadata section */
     size_t string_table_offset;  /* Where string table begins */
     size_t binary_offset;        /* Where binary section begins */
+    size_t payload_offset;       /* Where payload header starts (0 for raw, 16 for container) */
+    size_t body_offset;          /* Where body begins (after payload header + header strings) */
+    ncs_payload_header_t payload; /* Parsed payload header */
 } ncs_header_t;
-
-/* Payload header (16 bytes, after file header in decompressed data) */
-typedef struct {
-    uint32_t entry_count;        /* Number of top-level entries */
-    uint32_t flags;              /* Payload flags */
-    uint32_t string_bytes;       /* Total bytes in string table */
-    uint32_t reserved;           /* Reserved for future use */
-} ncs_payload_header_t;
 
 /* String table structure */
 typedef struct {

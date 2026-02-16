@@ -7,6 +7,9 @@
 #include <string.h>
 #include <stdio.h>
 
+/* Forward declaration: free node contents without freeing the node itself */
+static void ncs_cleanup_node(ncs_node_t *node);
+
 /* String lookup helper */
 const char *ncs_get_string(const ncs_file_t *ncs, uint32_t index) {
     if (!ncs || index >= ncs->strings.count) {
@@ -163,7 +166,7 @@ int ncs_decode_array(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
         if (!child) {
             /* Cleanup on error */
             for (size_t i = 0; i < count; i++) {
-                ncs_free_node(&elements[i]);
+                ncs_cleanup_node(&elements[i]);
             }
             free(elements);
             return -1;
@@ -176,7 +179,7 @@ int ncs_decode_array(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
             if (!new_elements) {
                 ncs_free_node(child);
                 for (size_t i = 0; i < count; i++) {
-                    ncs_free_node(&elements[i]);
+                    ncs_cleanup_node(&elements[i]);
                 }
                 free(elements);
                 return -1;
@@ -507,7 +510,9 @@ int ncs_decode_data(ncs_file_t *ncs, ncs_data_t *data) {
 
 /* Memory management functions */
 
-void ncs_free_node(ncs_node_t *node) {
+/* Free the contents of a node without freeing the node itself.
+ * Use this for nodes stored inline (e.g., array elements). */
+static void ncs_cleanup_node(ncs_node_t *node) {
     if (!node) return;
 
     switch (node->kind) {
@@ -523,26 +528,7 @@ void ncs_free_node(ncs_node_t *node) {
         case NCS_KIND_ARRAY:
             if (node->value.array.elements) {
                 for (size_t i = 0; i < node->value.array.count; i++) {
-                    /* Elements are stored inline, not as pointers */
-                    ncs_node_t *elem = &node->value.array.elements[i];
-                    /* Recursively free contents but not the element itself */
-                    switch (elem->kind) {
-                        case NCS_KIND_VALUE:
-                            if (elem->value_flags & NCS_VFLAG_ASSET) {
-                                free(elem->value.asset.type_name);
-                                free(elem->value.asset.path);
-                            } else {
-                                free(elem->value.string);
-                            }
-                            break;
-                        case NCS_KIND_ARRAY:
-                        case NCS_KIND_STRUCT:
-                            /* Recursive - need to handle properly */
-                            ncs_free_node(elem);
-                            break;
-                        default:
-                            break;
-                    }
+                    ncs_cleanup_node(&node->value.array.elements[i]);
                 }
                 free(node->value.array.elements);
             }
@@ -561,7 +547,11 @@ void ncs_free_node(ncs_node_t *node) {
         default:
             break;
     }
+}
 
+void ncs_free_node(ncs_node_t *node) {
+    if (!node) return;
+    ncs_cleanup_node(node);
     free(node);
 }
 

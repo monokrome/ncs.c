@@ -2,7 +2,20 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <ctype.h>
+
+/* Read little-endian integers (safe for unaligned access) */
+static uint16_t read_u16_le(const uint8_t *p) {
+    return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+}
+
+static uint32_t read_u32_le(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint64_t read_u64_le(const uint8_t *p) {
+    return (uint64_t)read_u32_le(p) | ((uint64_t)read_u32_le(p + 4) << 32);
+}
 
 int ncs_parse_header(ncs_file_t *ncs) {
     if (!ncs || !ncs->data || ncs->size < 32) {
@@ -13,14 +26,13 @@ int ncs_parse_header(ncs_file_t *ncs) {
     uint8_t *data = ncs->data;
 
     /* Check for NCS container magic (compressed files) */
-    uint32_t potential_magic = *(uint32_t *)(data + 0);
+    uint32_t potential_magic = read_u32_le(data);
 
     if ((potential_magic & NCS_MAGIC_MASK) == NCS_MAGIC_VALUE) {
-        /* This is a compressed NCS container file */
         ncs->header.magic = potential_magic;
-        ncs->header.flags = *(uint32_t *)(data + 4);
-        ncs->header.uncompressed_size = *(uint32_t *)(data + 8);
-        ncs->header.body_size = *(uint32_t *)(data + 12);
+        ncs->header.flags = read_u32_le(data + 4);
+        ncs->header.uncompressed_size = read_u32_le(data + 8);
+        ncs->header.body_size = read_u32_le(data + 12);
         ncs->header.type_byte = ncs->header.magic & 0xFF;
 
         if (ncs->header.flags != 0) {
@@ -35,155 +47,155 @@ int ncs_parse_header(ncs_file_t *ncs) {
         ncs_audit_record_parse(0, 16, NCS_CONFIDENCE_HIGH,
                               "ncs_container_header (magic, flags, sizes)");
 
-        /* Skip container header, continue parsing from offset 16 */
-        /* (Uncompressed container - payload follows directly) */
+        /* Payload header follows container header */
+        ncs->header.payload_offset = 16;
     } else {
-        /* This is a raw decompressed payload (no NCS container header) */
-        /* The first 16 bytes are part of the payload, not a container header */
+        /* Raw decompressed payload (no container header) */
         ncs->header.magic = 0;
         ncs->header.flags = 0;
         ncs->header.uncompressed_size = (uint32_t)ncs->size;
         ncs->header.body_size = (uint32_t)ncs->size;
         ncs->header.type_byte = 0;
+        ncs->header.payload_offset = 0;
 
         ncs_audit_record_parse(0, 0, NCS_CONFIDENCE_HIGH,
                               "raw_payload (no container header)");
     }
 
-    /* Find type name (starts at offset 0x10 or 0x11) */
-    size_t pos = 16;
-    if (data[pos] == 0) pos++;  /* Skip null byte if present */
+    /* Parse payload header (BlobHeader): entry_count, flags, string_bytes, reserved */
+    size_t po = ncs->header.payload_offset;
+    if (po + 16 > ncs->size) {
+        fprintf(stderr, "File too small for payload header\n");
+        return -1;
+    }
 
-    ncs->header.type_offset = pos;
+    ncs->header.payload.entry_count = read_u32_le(data + po);
+    ncs->header.payload.flags = read_u32_le(data + po + 4);
+    ncs->header.payload.string_bytes = read_u32_le(data + po + 8);
+    ncs->header.payload.reserved = read_u32_le(data + po + 12);
 
-    /* Find end of type name */
-    size_t type_end = pos;
-    while (type_end < ncs->size && data[type_end] != 0) {
+    ncs_audit_record_parse(po, 16, NCS_CONFIDENCE_HIGH,
+                          "payload_header (entry_count, flags, string_bytes, reserved)");
+
+    if (ncs->header.payload.reserved != 0) {
+        fprintf(stderr, "Invalid payload header: reserved field is non-zero\n");
+        return -1;
+    }
+
+    if (ncs->header.payload.entry_count > 100000) {
+        fprintf(stderr, "Invalid payload header: entry_count too large (%u)\n",
+                ncs->header.payload.entry_count);
+        return -1;
+    }
+
+    /* Header strings region: [po+16 .. po+16+string_bytes] */
+    size_t hdr_strings_start = po + 16;
+    size_t hdr_strings_end = hdr_strings_start + ncs->header.payload.string_bytes;
+
+    if (hdr_strings_end > ncs->size) {
+        fprintf(stderr, "Invalid payload header: string_bytes extends past file\n");
+        return -1;
+    }
+
+    /* Body starts after header strings */
+    ncs->header.body_offset = hdr_strings_end;
+
+    /* Extract type name (first null-terminated header string) */
+    size_t type_start = hdr_strings_start;
+    size_t type_end = type_start;
+    while (type_end < hdr_strings_end && data[type_end] != 0) {
         type_end++;
     }
 
-    size_t type_len = type_end - pos;
+    size_t type_len = type_end - type_start;
     ncs->header.type_name = malloc(type_len + 1);
     if (!ncs->header.type_name) {
         return -1;
     }
-    memcpy(ncs->header.type_name, data + pos, type_len);
+    memcpy(ncs->header.type_name, data + type_start, type_len);
     ncs->header.type_name[type_len] = '\0';
-    ncs_audit_record_parse(pos, type_len + 1, NCS_CONFIDENCE_HIGH, "type_name");
+    ncs->header.type_offset = type_start;
+    ncs_audit_record_parse(type_start, type_len + 1, NCS_CONFIDENCE_HIGH, "type_name");
 
-    /* For inv format, we have dependencies first, then format code */
-    /* For itempoollist, format code comes right after type name */
-
-    /* Skip dependencies for inv format */
-    pos = type_end + 1;
-
-    /* Search for known format codes directly */
-    /* Format codes are lowercase letter sequences starting with "ab" */
-    const char *known_formats[] = {
-        /* Long codes first (greedy match) */
-        "abcefhijlm", "abcefhijl", "abcefhij", "abcefijm", "abcefij", "abcefjm", "abceij",
-        "abcehijl", "abchjlm", "abchjl",
-        "abdhijlm",
-        "abefhijlm", "abefhijl", "abefhij", "abefijlm", "abefijm", "abefijl", "abefij", "abefjm", "abefj", "abef",
-        "abehjl", "abehijl", "abehij", "abehj",
-        "abeijlm", "abeijm", "abeijl", "abeij", "abejl", "abej",
-        "abfjm", "abfhijm", "abfhij", "abfijm", "abfij", "abfj",
-        "abhjl", "abhijlm", "abhijl", "abhij", "abhj", "abh",
-        "abijm", "abijlm", "abijl", "abij",
-        "abjmpe", "abjlpe", "abjmp", "abjlp", "abjlm", "abjl", "abjx",
-        NULL
-    };
-
-    for (size_t i = pos; i < ncs->size - 20 && i < pos + 600; i++) {
-        for (int f = 0; known_formats[f] != NULL; f++) {
-            size_t fmt_len = strlen(known_formats[f]);
-            if (i + fmt_len < ncs->size &&
-                memcmp(data + i, known_formats[f], fmt_len) == 0) {
-                /* Verify next byte is null or non-lowercase (end of format) */
-                uint8_t next_byte = data[i + fmt_len];
-                if (next_byte == 0 || !islower(next_byte)) {
-                    /* Found a format code */
-                    ncs->header.format_offset = i;
-                    ncs->header.format_code = malloc(fmt_len + 1);
-                    if (!ncs->header.format_code) {
-                        return -1;
-                    }
-                    memcpy(ncs->header.format_code, data + i, fmt_len);
-                    ncs->header.format_code[fmt_len] = '\0';
-                    ncs_audit_record_parse(i, fmt_len + 1, NCS_CONFIDENCE_HIGH, "format_code");
-                    /* Skip format code and any following null */
-                    pos = i + fmt_len;
-                    if (data[pos] == 0) pos++;
-                    goto format_found;
-                }
-            }
-        }
-    }
-format_found:
-
-    if (!ncs->header.format_code) {
-        fprintf(stderr, "Failed to find format code\n");
+    /* Extract format code from body's type code table */
+    size_t body = ncs->header.body_offset;
+    if (body + 3 > ncs->size) {
+        fprintf(stderr, "File too small for type code table\n");
         return -1;
     }
 
-    /* Find string table start - look for readable ASCII sequences */
-    /* Skip metadata section after format code (typically 20-40 bytes) */
-    size_t search_start = pos;
-    size_t search_limit = pos + 200;  /* Don't search too far */
+    uint8_t type_code_count = data[body];
+    /* type_index_count is at body+1..body+2 (read during string parsing) */
 
-    for (size_t i = search_start; i < search_limit && i < ncs->size - 20; i++) {
-        /* Look for start of readable string */
-        if (isalpha(data[i]) || data[i] == '/' || data[i] == '_') {
-            /* Verify it's followed by more printable chars and then null */
-            size_t check = i;
-            int valid_chars = 0;
-
-            while (check < ncs->size && check < i + 100) {
-                if (data[check] == 0) {
-                    /* Found null terminator */
-                    if (valid_chars >= 2) {
-                        /* This looks like a valid string start */
-                        ncs->header.string_table_offset = i;
-                        return 0;
-                    }
-                    break;
-                }
-                if (isprint(data[check])) {
-                    valid_chars++;
-                    check++;
-                } else {
-                    break;
-                }
-            }
-        }
+    if (type_code_count == 0 || type_code_count > 64) {
+        fprintf(stderr, "Invalid type_code_count: %u\n", type_code_count);
+        return -1;
     }
 
-    /* Fallback - if we didn't find it, use position after format code */
-    if (ncs->header.string_table_offset == 0) {
-        ncs->header.string_table_offset = pos;
+    size_t fmt_offset = body + 3;
+    if (fmt_offset + type_code_count > ncs->size) {
+        fprintf(stderr, "Type codes extend past file\n");
+        return -1;
     }
+
+    ncs->header.format_offset = fmt_offset;
+    ncs->header.format_code = malloc(type_code_count + 1);
+    if (!ncs->header.format_code) {
+        return -1;
+    }
+    memcpy(ncs->header.format_code, data + fmt_offset, type_code_count);
+    ncs->header.format_code[type_code_count] = '\0';
+    ncs_audit_record_parse(fmt_offset, type_code_count, NCS_CONFIDENCE_HIGH, "format_code");
 
     return 0;
 }
 
-/* Check if a byte sequence looks like binary data (not a string) */
-static int looks_like_binary(const uint8_t *data, size_t len) {
-    if (len < 4) return 0;
+/* Parse null-terminated strings from a region into the string table */
+static int parse_strings_from_region(
+    ncs_file_t *ncs, const uint8_t *data,
+    size_t region_start, size_t region_end,
+    size_t *count, size_t *capacity, size_t max_strings
+) {
+    size_t pos = region_start;
 
-    int non_ascii = 0;
-    int control = 0;
-
-    for (size_t i = 0; i < len && i < 32; i++) {
-        if (data[i] < 32 && data[i] != 0) {
-            control++;
+    while (pos < region_end && (max_strings == 0 || *count < max_strings)) {
+        size_t start = pos;
+        while (pos < region_end && data[pos] != 0) {
+            pos++;
         }
-        if (data[i] > 127) {
-            non_ascii++;
+
+        size_t len = pos - start;
+
+        /* Grow arrays if needed */
+        if (*count >= *capacity) {
+            *capacity *= 2;
+            char **new_strings = realloc(ncs->strings.strings, *capacity * sizeof(char *));
+            size_t *new_offsets = realloc(ncs->strings.offsets, *capacity * sizeof(size_t));
+            if (!new_strings || !new_offsets) {
+                return -1;
+            }
+            ncs->strings.strings = new_strings;
+            ncs->strings.offsets = new_offsets;
+        }
+
+        ncs->strings.offsets[*count] = start;
+        ncs->strings.strings[*count] = malloc(len + 1);
+        if (!ncs->strings.strings[*count]) {
+            return -1;
+        }
+        if (len > 0) {
+            memcpy(ncs->strings.strings[*count], data + start, len);
+        }
+        ncs->strings.strings[*count][len] = '\0';
+        (*count)++;
+
+        /* Skip null terminator */
+        if (pos < region_end) {
+            pos++;
         }
     }
 
-    /* If more than 30% non-ASCII or control chars, likely binary */
-    return (non_ascii > len / 3) || (control > len / 4);
+    return 0;
 }
 
 int ncs_parse_strings(ncs_file_t *ncs, size_t max_strings) {
@@ -191,13 +203,32 @@ int ncs_parse_strings(ncs_file_t *ncs, size_t max_strings) {
         return -1;
     }
 
-    size_t pos = ncs->header.string_table_offset;
-    if (pos == 0 || pos >= ncs->size) {
-        fprintf(stderr, "Invalid string table offset\n");
+    uint8_t *data = ncs->data;
+    size_t body = ncs->header.body_offset;
+
+    if (body + 3 > ncs->size) {
+        fprintf(stderr, "Body offset past end of file\n");
         return -1;
     }
 
-    /* Allocate arrays for strings and offsets */
+    /* Read type code table header from body */
+    uint8_t type_code_count = data[body];
+    uint16_t type_index_count = read_u16_le(data + body + 1);
+    size_t pos = body + 3 + type_code_count;
+
+    /* Skip bit matrix (type_index_count rows * type_code_count columns, byte-aligned) */
+    size_t matrix_bits = (size_t)type_index_count * type_code_count;
+    size_t matrix_bytes = (matrix_bits + 7) / 8;
+    pos += matrix_bytes;
+
+    if (pos > ncs->size) {
+        fprintf(stderr, "Bit matrix extends past end of file\n");
+        return -1;
+    }
+
+    ncs->header.string_table_offset = pos;
+
+    /* Allocate string arrays */
     size_t capacity = max_strings > 0 ? max_strings : 1000;
     ncs->strings.strings = calloc(capacity, sizeof(char *));
     ncs->strings.offsets = calloc(capacity, sizeof(size_t));
@@ -206,73 +237,53 @@ int ncs_parse_strings(ncs_file_t *ncs, size_t max_strings) {
     }
 
     size_t count = 0;
-    uint8_t *data = ncs->data;
-    int consecutive_binary = 0;
 
-    while (pos < ncs->size && (max_strings == 0 || count < max_strings)) {
-        /* Record offset */
-        ncs->strings.offsets[count] = pos;
-
-        /* Find null terminator */
-        size_t start = pos;
-        while (pos < ncs->size && data[pos] != 0) {
-            pos++;
+    /* Read up to 3 string blocks, each with:
+     *   declared_count (u32) + flags (u32) + byte_length (u64) = 16-byte header
+     *   followed by byte_length bytes of null-terminated strings */
+    for (int block = 0; block < 3; block++) {
+        if (pos + 16 > ncs->size) {
+            break;
         }
 
-        /* Get string length */
-        size_t len = pos - start;
+        uint32_t declared_count = read_u32_le(data + pos);
+        /* uint32_t block_flags = read_u32_le(data + pos + 4); */
+        uint64_t byte_length = read_u64_le(data + pos + 8);
+        pos += 16;
 
-        /* If we have no max_strings, detect binary section */
-        if (max_strings == 0 && len > 0) {
-            if (looks_like_binary(data + start, len)) {
-                consecutive_binary++;
-                if (consecutive_binary > 3) {
-                    /* Hit binary section */
-                    break;
-                }
-            } else {
-                consecutive_binary = 0;
-            }
+        /* Validate byte_length */
+        if (byte_length > ncs->size - pos) {
+            fprintf(stderr, "String block %d byte_length extends past file\n", block);
+            break;
         }
 
-        /* Copy string (even if empty) */
-        ncs->strings.strings[count] = malloc(len + 1);
-        if (!ncs->strings.strings[count]) {
+        size_t block_end = pos + (size_t)byte_length;
+
+        ncs_audit_record_parse(pos - 16, 16 + (size_t)byte_length,
+                              NCS_CONFIDENCE_HIGH,
+                              block == 0 ? "string_block_values" :
+                              block == 1 ? "string_block_kinds" :
+                                           "string_block_keys");
+
+        if (parse_strings_from_region(ncs, data, pos, block_end,
+                                      &count, &capacity, max_strings) < 0) {
             return -1;
         }
 
-        if (len > 0) {
-            memcpy(ncs->strings.strings[count], data + start, len);
-        }
-        ncs->strings.strings[count][len] = '\0';
+        pos = block_end;
 
-        count++;
-
-        /* Skip null terminator */
-        if (pos < ncs->size) {
-            pos++;
-        }
-
-        /* Reallocate if needed */
-        if (max_strings == 0 && count >= capacity) {
-            capacity *= 2;
-            char **new_strings = realloc(ncs->strings.strings, capacity * sizeof(char *));
-            size_t *new_offsets = realloc(ncs->strings.offsets, capacity * sizeof(size_t));
-            if (!new_strings || !new_offsets) {
-                return -1;
-            }
-            ncs->strings.strings = new_strings;
-            ncs->strings.offsets = new_offsets;
+        /* If declared_count is 0, no more blocks follow */
+        if (declared_count == 0 && byte_length == 0) {
+            break;
         }
     }
 
     ncs->strings.count = count;
     ncs->header.binary_offset = pos;
 
-    /* Record string table - HIGH confidence: fully extracted and understood as lookup table */
     size_t string_table_size = pos - ncs->header.string_table_offset;
     ncs_audit_record_parse(ncs->header.string_table_offset, string_table_size,
-                          NCS_CONFIDENCE_HIGH, "string_table (lookup table for binary section)");
+                          NCS_CONFIDENCE_HIGH, "string_table (structured blocks)");
 
     return 0;
 }

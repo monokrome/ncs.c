@@ -2,9 +2,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <ctype.h>
 
-/* Parse dependencies section (inv files only) */
+/* Parse dependencies section (inv files only)
+ *
+ * Dependencies are the header strings after the type name, within the
+ * region [payload_offset+16 .. body_offset]. */
 int ncs_parse_dependencies(ncs_file_t *ncs) {
     if (!ncs || !ncs->data) return -1;
 
@@ -16,24 +18,20 @@ int ncs_parse_dependencies(ncs_file_t *ncs) {
 
     uint8_t *data = ncs->data;
     size_t pos = ncs->header.type_offset + strlen(ncs->header.type_name) + 1;
+    size_t deps_end = ncs->header.body_offset;
 
     ncs->deps.start_offset = pos;
 
-    /* Count dependencies - they end before the format code (or marker if present) */
+    /* Count dependencies */
     size_t dep_count = 0;
     size_t check_pos = pos;
-    size_t deps_end = ncs->header.marker.offset > 0 ?
-                      ncs->header.marker.offset :
-                      ncs->header.format_offset;
 
-    /* Scan until we reach the format code */
     while (check_pos < deps_end) {
         if (data[check_pos] == 0) {
             check_pos++;
             continue;
         }
 
-        /* Find end of this string */
         size_t end = check_pos;
         while (end < deps_end && data[end] != 0) {
             end++;
@@ -80,8 +78,6 @@ int ncs_parse_dependencies(ncs_file_t *ncs) {
     ncs->deps.count = idx;
     ncs->deps.end_offset = pos;
 
-    /* Record parsed dependencies - MEDIUM confidence: we extract names and know they're dependencies,
-     * but don't fully understand their purpose or how they're used */
     if (ncs->deps.count > 0 && ncs->deps.end_offset > ncs->deps.start_offset) {
         ncs_audit_record_parse(ncs->deps.start_offset,
                               ncs->deps.end_offset - ncs->deps.start_offset,
@@ -92,50 +88,43 @@ int ncs_parse_dependencies(ncs_file_t *ncs) {
     return 0;
 }
 
-/* Parse format marker bytes */
+/* Parse format marker bytes
+ *
+ * With structured payload parsing, the format code is read directly from the
+ * type code table in the body. The marker bytes (type_code_count at body[0]
+ * and type_index_count at body[1..2]) are now parsed structurally. */
 int ncs_parse_format_marker(ncs_file_t *ncs) {
     if (!ncs || !ncs->data || !ncs->header.format_code) {
         return -1;
     }
 
-    uint8_t *data = ncs->data;
-
-    /* Search backwards from format code to find marker */
-    size_t search_start = ncs->header.format_offset > 10 ?
-                          ncs->header.format_offset - 10 : 0;
-
-    for (size_t i = search_start; i < ncs->header.format_offset; i++) {
-        /* Look for pattern: [XX YY 00] just before format code */
-        if (i + 3 <= ncs->header.format_offset &&
-            (data[i] == 0x09 || data[i] == 0x05) &&
-            data[i + 2] == 0x00) {
-
-            /* Check if this is right before the format code */
-            if (i + 3 == ncs->header.format_offset) {
-                ncs->header.marker.offset = i;
-                ncs->header.marker.marker[0] = data[i];
-                ncs->header.marker.marker[1] = data[i + 1];
-                ncs->header.marker.marker[2] = data[i + 2];
-                ncs_audit_record_parse(i, 3, NCS_CONFIDENCE_MEDIUM,
-                                      "format_marker (3-byte pattern before format code)");
-                return 0;
-            }
-        }
+    /* The "marker" is now the type code table header at body_offset:
+     * byte 0: type_code_count, bytes 1-2: type_index_count */
+    size_t body = ncs->header.body_offset;
+    if (body + 3 <= ncs->size) {
+        ncs->header.marker.offset = body;
+        ncs->header.marker.marker[0] = ncs->data[body];
+        ncs->header.marker.marker[1] = ncs->data[body + 1];
+        ncs->header.marker.marker[2] = ncs->data[body + 2];
+        ncs_audit_record_parse(body, 3, NCS_CONFIDENCE_HIGH,
+                              "type_code_table_header (count + index_count)");
+    } else {
+        ncs->header.marker.offset = 0;
     }
 
-    /* No marker found */
-    ncs->header.marker.offset = 0;
     return 0;
 }
 
-/* Parse metadata section between format code and string table */
+/* Parse metadata section
+ *
+ * With structured payload parsing, the bit matrix between the type codes
+ * and string blocks serves as the "metadata". It's already parsed during
+ * ncs_parse_strings, so this just records its location for audit purposes. */
 int ncs_parse_metadata(ncs_file_t *ncs) {
     if (!ncs || !ncs->data) return -1;
 
-    /* Metadata starts after format code + null terminator */
+    /* The bit matrix region is between format_offset + format_code_len and string_table_offset */
     size_t meta_start = ncs->header.format_offset + strlen(ncs->header.format_code);
-    if (ncs->data[meta_start] == 0) meta_start++;
-
     size_t meta_end = ncs->header.string_table_offset;
 
     if (meta_end <= meta_start) {
@@ -152,8 +141,8 @@ int ncs_parse_metadata(ncs_file_t *ncs) {
     if (!ncs->header.metadata.data) return -1;
 
     memcpy(ncs->header.metadata.data, ncs->data + meta_start, meta_size);
-    ncs_audit_record_parse(meta_start, meta_size, NCS_CONFIDENCE_MEDIUM,
-                          "metadata (inline entry names, partially understood)");
+    ncs_audit_record_parse(meta_start, meta_size, NCS_CONFIDENCE_HIGH,
+                          "bit_matrix (type code table row flags)");
 
     return 0;
 }
