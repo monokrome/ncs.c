@@ -168,14 +168,21 @@ static int parse_strings_from_region(
 
         /* Grow arrays if needed */
         if (*count >= *capacity) {
-            *capacity *= 2;
-            char **new_strings = realloc(ncs->strings.strings, *capacity * sizeof(char *));
-            size_t *new_offsets = realloc(ncs->strings.offsets, *capacity * sizeof(size_t));
-            if (!new_strings || !new_offsets) {
+            size_t new_capacity = *capacity * 2;
+            char **new_strings = realloc(ncs->strings.strings, new_capacity * sizeof(char *));
+            if (!new_strings) {
+                ncs->strings.count = *count;
                 return -1;
             }
             ncs->strings.strings = new_strings;
+
+            size_t *new_offsets = realloc(ncs->strings.offsets, new_capacity * sizeof(size_t));
+            if (!new_offsets) {
+                ncs->strings.count = *count;
+                return -1;
+            }
             ncs->strings.offsets = new_offsets;
+            *capacity = new_capacity;
         }
 
         ncs->strings.offsets[*count] = start;

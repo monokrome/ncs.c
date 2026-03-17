@@ -66,7 +66,14 @@ int ncs_parse_dependencies(ncs_file_t *ncs) {
         if (end > pos) {
             size_t len = end - pos;
             ncs->deps.deps[idx] = malloc(len + 1);
-            if (!ncs->deps.deps[idx]) return -1;
+            if (!ncs->deps.deps[idx]) {
+                for (size_t j = 0; j < idx; j++) {
+                    free(ncs->deps.deps[j]);
+                }
+                free(ncs->deps.deps);
+                ncs->deps.deps = NULL;
+                return -1;
+            }
             memcpy(ncs->deps.deps[idx], data + pos, len);
             ncs->deps.deps[idx][len] = '\0';
             idx++;
@@ -205,7 +212,10 @@ int ncs_parse_binary(ncs_file_t *ncs) {
                 capacity *= 2;
                 ncs_tag_t *new_tags = realloc(ncs->binary.tags,
                                               capacity * sizeof(ncs_tag_t));
-                if (!new_tags) return -1;
+                if (!new_tags) {
+                    ncs->binary.tag_count = tag_count;
+                    return -1;
+                }
                 ncs->binary.tags = new_tags;
             }
 

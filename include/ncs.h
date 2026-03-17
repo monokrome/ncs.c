@@ -384,12 +384,15 @@ int ncs_decode_struct(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
                       const ncs_type_table_t *types, ncs_node_t *node);
 int ncs_parse_entry(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
                     const ncs_type_table_t *types, ncs_entry_t *entry);
+int ncs_parse_record(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
+                     const ncs_type_table_t *types, ncs_record_t *record);
 
 /* Asset path parsing (FSoftObjectPath format: TypeName'value') */
 int ncs_parse_asset_path(const char *str, ncs_asset_path_t *path);
 
 /* Memory management */
 void ncs_free_node(ncs_node_t *node);
+void ncs_free_entries(ncs_entry_t *entries, size_t count);
 void ncs_free_entry(ncs_entry_t *entry);
 void ncs_free_record(ncs_record_t *record);
 void ncs_free_data(ncs_data_t *data);

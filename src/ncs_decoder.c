@@ -405,16 +405,59 @@ int ncs_parse_entry(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
     return 1;  /* Entry parsed successfully */
 }
 
+/* Parse a single record (entries until NCS_OP_END) */
+int ncs_parse_record(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
+                     const ncs_type_table_t *types, ncs_record_t *record) {
+    if (!reader || !ncs || !types || !record) {
+        return -1;
+    }
+
+    size_t capacity = 32;
+    record->entries = calloc(capacity, sizeof(ncs_entry_t));
+    if (!record->entries) {
+        return -1;
+    }
+    record->count = 0;
+
+    while (1) {
+        ncs_entry_t entry = {0};
+        int result = ncs_parse_entry(reader, ncs, types, &entry);
+
+        if (result < 0) {
+            ncs_free_record(record);
+            return -1;
+        }
+
+        if (result == 0) {
+            break;
+        }
+
+        if (record->count >= capacity) {
+            capacity *= 2;
+            ncs_entry_t *new_entries = realloc(record->entries,
+                                               capacity * sizeof(ncs_entry_t));
+            if (!new_entries) {
+                ncs_free_entry(&entry);
+                ncs_free_record(record);
+                return -1;
+            }
+            record->entries = new_entries;
+        }
+
+        record->entries[record->count++] = entry;
+    }
+
+    return 0;
+}
+
 /* Decode all NCS data */
 int ncs_decode_data(ncs_file_t *ncs, ncs_data_t *data) {
     if (!ncs || !data || !ncs->header.format_code) {
         return -1;
     }
 
-    /* Initialize output */
     memset(data, 0, sizeof(ncs_data_t));
 
-    /* Set up bit reader for binary section */
     if (ncs->header.binary_offset == 0 || ncs->header.binary_offset >= ncs->size) {
         fprintf(stderr, "Invalid binary section offset\n");
         return -1;
@@ -425,13 +468,11 @@ int ncs_decode_data(ncs_file_t *ncs, ncs_data_t *data) {
                         ncs->data + ncs->header.binary_offset,
                         ncs->size - ncs->header.binary_offset);
 
-    /* Parse type table first */
     if (ncs_parse_type_table(&reader, ncs->header.format_code, &data->types) < 0) {
         fprintf(stderr, "Failed to parse type table\n");
         return -1;
     }
 
-    /* Parse records */
     size_t capacity = 64;
     data->records = calloc(capacity, sizeof(ncs_record_t));
     if (!data->records) {
@@ -442,73 +483,44 @@ int ncs_decode_data(ncs_file_t *ncs, ncs_data_t *data) {
 
     while (ncs_bit_reader_has_bits(&reader, 2)) {
         ncs_record_t record = {0};
-        size_t entry_capacity = 32;
-        record.entries = calloc(entry_capacity, sizeof(ncs_entry_t));
-        if (!record.entries) {
+        if (ncs_parse_record(&reader, ncs, &data->types, &record) < 0) {
             ncs_free_data(data);
             return -1;
         }
-        record.count = 0;
 
-        /* Parse entries until NCS_OP_END */
-        while (1) {
-            ncs_entry_t entry = {0};
-            int result = ncs_parse_entry(&reader, ncs, &data->types, &entry);
+        if (record.count == 0) {
+            free(record.entries);
+            continue;
+        }
 
-            if (result < 0) {
-                /* Error - cleanup */
+        if (data->count >= capacity) {
+            capacity *= 2;
+            ncs_record_t *new_records = realloc(data->records,
+                                                capacity * sizeof(ncs_record_t));
+            if (!new_records) {
                 ncs_free_record(&record);
                 ncs_free_data(data);
                 return -1;
             }
-
-            if (result == 0) {
-                /* End of record */
-                break;
-            }
-
-            /* Grow if needed */
-            if (record.count >= entry_capacity) {
-                entry_capacity *= 2;
-                ncs_entry_t *new_entries = realloc(record.entries,
-                                                   entry_capacity * sizeof(ncs_entry_t));
-                if (!new_entries) {
-                    ncs_free_entry(&entry);
-                    ncs_free_record(&record);
-                    ncs_free_data(data);
-                    return -1;
-                }
-                record.entries = new_entries;
-            }
-
-            record.entries[record.count++] = entry;
+            data->records = new_records;
         }
 
-        /* Only add non-empty records */
-        if (record.count > 0) {
-            /* Grow records array if needed */
-            if (data->count >= capacity) {
-                capacity *= 2;
-                ncs_record_t *new_records = realloc(data->records,
-                                                    capacity * sizeof(ncs_record_t));
-                if (!new_records) {
-                    ncs_free_record(&record);
-                    ncs_free_data(data);
-                    return -1;
-                }
-                data->records = new_records;
-            }
-
-            data->records[data->count++] = record;
-        } else {
-            free(record.entries);
-        }
+        data->records[data->count++] = record;
     }
 
     return 0;
 }
 
 /* Memory management functions */
+
+void ncs_free_entries(ncs_entry_t *entries, size_t count) {
+    if (!entries) return;
+
+    for (size_t i = 0; i < count; i++) {
+        ncs_free_entry(&entries[i]);
+    }
+    free(entries);
+}
 
 /* Free the contents of a node without freeing the node itself.
  * Use this for nodes stored inline (e.g., array elements). */
@@ -536,12 +548,7 @@ static void ncs_cleanup_node(ncs_node_t *node) {
 
         case NCS_KIND_STRUCT:
             free(node->value.object.self_key);
-            if (node->value.object.entries) {
-                for (size_t i = 0; i < node->value.object.count; i++) {
-                    ncs_free_entry(&node->value.object.entries[i]);
-                }
-                free(node->value.object.entries);
-            }
+            ncs_free_entries(node->value.object.entries, node->value.object.count);
             break;
 
         default:
@@ -566,26 +573,16 @@ void ncs_free_entry(ncs_entry_t *entry) {
         entry->node = NULL;
     }
 
-    if (entry->dep_entries) {
-        for (size_t i = 0; i < entry->dep_count; i++) {
-            ncs_free_entry(&entry->dep_entries[i]);
-        }
-        free(entry->dep_entries);
-        entry->dep_entries = NULL;
-    }
+    ncs_free_entries(entry->dep_entries, entry->dep_count);
+    entry->dep_entries = NULL;
     entry->dep_count = 0;
 }
 
 void ncs_free_record(ncs_record_t *record) {
     if (!record) return;
 
-    if (record->entries) {
-        for (size_t i = 0; i < record->count; i++) {
-            ncs_free_entry(&record->entries[i]);
-        }
-        free(record->entries);
-        record->entries = NULL;
-    }
+    ncs_free_entries(record->entries, record->count);
+    record->entries = NULL;
     record->count = 0;
 }
 

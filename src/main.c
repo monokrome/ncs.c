@@ -120,24 +120,16 @@ int main(int argc, char *argv[]) {
     }
 
     /* Load and parse file */
+    int status = 1;
     ncs_file_t *ncs = ncs_load(filename);
     if (!ncs) {
         fprintf(stderr, "Error: Failed to load file: %s\n", filename);
-        ncs_compress_cleanup();
-#if NCS_AUDIT_AVAILABLE
-        ncs_audit_cleanup();
-#endif
-        return 1;
+        goto cleanup;
     }
 
     if (ncs_parse_header(ncs) != 0) {
         fprintf(stderr, "Error: Failed to parse header\n");
-        ncs_free(ncs);
-        ncs_compress_cleanup();
-#if NCS_AUDIT_AVAILABLE
-        ncs_audit_cleanup();
-#endif
-        return 1;
+        goto cleanup;
     }
 
     ncs_parse_format_marker(ncs);
@@ -145,33 +137,19 @@ int main(int argc, char *argv[]) {
 
     if (ncs_parse_strings(ncs, max_strings) != 0) {
         fprintf(stderr, "Error: Failed to parse strings\n");
-        ncs_free(ncs);
-        ncs_compress_cleanup();
-#if NCS_AUDIT_AVAILABLE
-        ncs_audit_cleanup();
-#endif
-        return 1;
+        goto cleanup;
     }
 
     ncs_parse_metadata(ncs);
 
     if (ncs_parse_binary(ncs) != 0) {
         fprintf(stderr, "Error: Failed to parse binary section\n");
-        ncs_free(ncs);
-        ncs_compress_cleanup();
-#if NCS_AUDIT_AVAILABLE
-        ncs_audit_cleanup();
-#endif
-        return 1;
+        goto cleanup;
     }
 
-    /* Print basic information */
     ncs_print_header(ncs);
-
-    /* Print strings */
     ncs_print_strings(ncs, show_all_strings);
 
-    /* Decode binary section if requested */
     if (do_decode) {
         printf("\n=== Decoding Binary Section ===\n");
         ncs_data_t data;
@@ -184,16 +162,20 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    /* Print audit report if enabled */
 #if NCS_AUDIT_AVAILABLE
     if (audit_logfile) {
         printf("\n");
         ncs_audit_report(ncs->size);
     }
-    ncs_audit_cleanup();
 #endif
 
-    ncs_free(ncs);
+    status = 0;
+
+cleanup:
+    if (ncs) ncs_free(ncs);
     ncs_compress_cleanup();
-    return 0;
+#if NCS_AUDIT_AVAILABLE
+    ncs_audit_cleanup();
+#endif
+    return status;
 }
