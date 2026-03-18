@@ -138,6 +138,8 @@ jobs:
     permissions:
       contents: write
 
+    environment: release
+
     steps:
     - uses: actions/checkout@v4
 
