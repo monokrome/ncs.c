@@ -136,18 +136,14 @@ Add `$HOME/.local/bin` to your PATH.
 
 ## Build Targets
 
-The project includes multiple executables:
-
 - **`ncs`** - Main CLI tool for parsing NCS files
-- **`ncs_analyze_dir`** - Batch analysis tool for directories
-- **`test_tag_x`** - TAG_X format testing tool
 - **`libncs.a`** - Static library for embedding in other projects
 
 Build specific targets:
 
 ```bash
 cmake --build . --target ncs
-cmake --build . --target libncs
+cmake --build . --target ncs_static
 ```
 
 ## Cross-Compilation

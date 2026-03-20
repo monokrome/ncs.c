@@ -1,5 +1,7 @@
 # NCS Binary Section - Research Findings
 
+> **Note:** This document is a historical research journal from January 2026 when the format was being reverse engineered. The current parser (`ncs_decoder.c`, `ncs_types.c`) now handles type tables, records, and recursive node decoding (structs, arrays, values) via the proper bit-packed format. Some theories described below were later superseded — they are preserved for context.
+
 ## Date: 2026-01-15
 
 ## Current Understanding
@@ -153,7 +155,7 @@ Possible meanings:
 
 ### Why bl4 Project Failed on inv Files
 
-Looking at `/home/polar/Documents/Projects/github.com/monokrome/bl4/src/bl4-ncs/src/parser/document.rs`:
+From the bl4 Rust project's `document.rs`:
 
 ```rust
 let records = match header.format_code.as_str() {
@@ -197,20 +199,17 @@ The format "abcehijl" falls through to `parse_generic()`, which only dumps the s
 4. **Nested structures**: Figure out how objects/arrays are encoded
 5. **Implement proper parser**: Update C code to read bit-packed instead of TAG-based
 
-### Files to Study
+### Reference Files
 
-- `/home/polar/Documents/Projects/github.com/monokrome/bl4/src/bl4-ncs/src/bit_reader.rs` - Working bit reader
-- `/home/polar/Documents/Projects/github.com/monokrome/bl4/src/bl4-ncs/src/parser/binary.rs` - Their binary parser (for simple formats)
-- `/home/polar/Documents/Projects/github.com/monokrome/ncs.c/share/reference/Nexus-Data-inv0.json` - Cr4nkSt4r's JSON output
-- `/tmp/decode_inv0.py` - Our decoding script
+- bl4 Rust project `bit_reader.rs` — working bit reader implementation
+- bl4 Rust project `parser/binary.rs` — binary parser for simple formats
 
-### Test Files
+### Test File (inv0.bin)
 
-- Working: `/home/polar/Documents/Borderlands 4/ncsdata/pakchunk0-Windows_0_P/Nexus-Data-inv0.bin`
 - Format: abcehijl
 - Strings: 3341 (12 bits per index)
 - Binary offset: 0x12b2b
-- Size: 161188 bytes total
+- Size: 161,188 bytes total
 
 ## Lessons Learned
 

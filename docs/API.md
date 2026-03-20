@@ -2,55 +2,38 @@
 
 ## Overview
 
-`libncs` is a C library for parsing Borderlands 4 NCS (Nexus Config Store) binary files. It provides low-level access to:
+`libncs` is a C library for parsing Borderlands 4 NCS (Nexus Config Store) binary files. It provides:
 
-- String table extraction
-- Binary section decoding (12-bit and 8-bit packed indices)
-- Format detection and validation
+- File loading and header/string parsing
+- Full binary section decoding (type tables, records, structs, arrays, values)
+- Streaming reader interface for processing data without full memory loading
+- Oodle decompression (native library or external command)
 - Audit and confidence reporting
-
-## Installation
-
-See [BUILD.md](BUILD.md) for build instructions.
-
-Link against the library:
-
-```bash
-gcc myapp.c -lncs -o myapp
-```
-
-Or with CMake:
-
-```cmake
-target_link_libraries(myapp ncs)
-```
 
 ## Quick Start
 
 ```c
 #include <ncs.h>
+#include <ncs_compress.h>
 #include <stdio.h>
 
 int main(int argc, char **argv) {
-    if (argc < 2) {
-        fprintf(stderr, "Usage: %s <file.bin>\n", argv[0]);
-        return 1;
-    }
+    if (argc < 2) return 1;
 
-    // Load NCS file
-    ncs_file_t *ncs = ncs_load_file(argv[1]);
-    if (!ncs) {
-        fprintf(stderr, "Failed to load file\n");
-        return 1;
-    }
+    ncs_compress_init();
 
-    // Access parsed data
+    ncs_file_t *ncs = ncs_load(argv[1]);
+    if (!ncs) return 1;
+
+    ncs_parse_header(ncs);
+    ncs_parse_strings(ncs, 0);
+
     printf("Type: %s\n", ncs->header.type_name);
     printf("Format: %s\n", ncs->header.format_code);
-    printf("Strings: %zu\n", ncs->string_table.count);
+    printf("Strings: %zu\n", ncs->strings.count);
 
-    // Cleanup
     ncs_free(ncs);
+    ncs_compress_cleanup();
     return 0;
 }
 ```
@@ -59,319 +42,237 @@ int main(int argc, char **argv) {
 
 ### File Loading
 
-#### `ncs_file_t* ncs_load_file(const char *path)`
+#### `ncs_file_t* ncs_load(const char *path)`
 
-Load and parse an NCS file.
+Load an NCS file into memory.
 
-**Parameters:**
-- `path` - Path to the NCS binary file
-
-**Returns:**
-- Pointer to `ncs_file_t` structure on success
-- `NULL` on error
-
-**Example:**
-```c
-ncs_file_t *ncs = ncs_load_file("Nexus-Data-inv0.bin");
-if (!ncs) {
-    perror("Failed to load file");
-    return 1;
-}
-```
+- **Returns:** Pointer to `ncs_file_t` on success, `NULL` on error
 
 #### `void ncs_free(ncs_file_t *ncs)`
 
 Free all memory associated with an NCS file.
 
-**Parameters:**
-- `ncs` - Pointer to NCS file structure
+### Parsing
 
-**Example:**
-```c
-ncs_free(ncs);
-```
+#### `int ncs_parse_header(ncs_file_t *ncs)`
 
-### Header Access
+Parse file header, payload header, type name, and format code.
 
-```c
-typedef struct {
-    char *type_name;          // "inv", "itempoollist", etc.
-    char *format_code;        // "abcehijl", "abhij", etc.
-    size_t type_offset;
-    size_t format_offset;
-    size_t string_table_offset;
-    size_t binary_offset;
-    // ...
-} ncs_header_t;
-```
+#### `int ncs_parse_strings(ncs_file_t *ncs, size_t max_strings)`
 
-**Example:**
-```c
-printf("File type: %s\n", ncs->header.type_name);
-printf("Format code: %s\n", ncs->header.format_code);
-```
+Parse string table blocks. Pass `0` for `max_strings` to parse all.
 
-### String Table Access
+#### `int ncs_decode_data(ncs_file_t *ncs, ncs_data_t *data)`
+
+Decode the binary section into typed records. Call after `ncs_parse_header` and `ncs_parse_strings`.
 
 ```c
-typedef struct {
-    char **strings;           // Array of null-terminated strings
-    size_t count;            // Number of strings
-    size_t offset;           // File offset
-    size_t size;             // Total size in bytes
-} ncs_string_table_t;
-```
+ncs_data_t data;
+if (ncs_decode_data(ncs, &data) == 0) {
+    printf("Types: %zu, Records: %zu\n", data.types.count, data.count);
 
-**Example:**
-```c
-// Iterate over all strings
-for (size_t i = 0; i < ncs->string_table.count; i++) {
-    printf("[%zu] %s\n", i, ncs->string_table.strings[i]);
-}
+    for (size_t r = 0; r < data.count; r++) {
+        ncs_record_t *rec = &data.records[r];
+        for (size_t e = 0; e < rec->count; e++) {
+            printf("  key: %s\n", rec->entries[e].key);
+        }
+    }
 
-// Access specific string
-if (idx < ncs->string_table.count) {
-    const char *str = ncs->string_table.strings[idx];
-    printf("String at index %zu: %s\n", idx, str);
+    ncs_free_data(&data);
 }
 ```
 
-### Dependencies
+### String Lookup
+
+#### `const char* ncs_get_string(const ncs_file_t *ncs, uint32_t index)`
+
+Look up a string by index. Returns `NULL` if index is out of range.
+
+## Streaming API
+
+Defined in `<ncs_stream.h>`. Allows parsing NCS data through an abstract byte reader without loading the entire file.
+
+### Byte Reader
 
 ```c
 typedef struct {
-    char **deps;             // Array of dependency names
-    size_t count;           // Number of dependencies
-} ncs_dependencies_t;
+    void *ctx;
+    int (*read)(void *ctx, uint8_t *buf, size_t len);
+} ncs_reader_t;
 ```
 
-**Example:**
+The `read` callback should return bytes read (>0), 0 on EOF, or -1 on error.
+
+#### Memory Reader
+
 ```c
-// Print all dependencies (inv files only)
-for (size_t i = 0; i < ncs->deps.count; i++) {
-    printf("Dependency: %s\n", ncs->deps.deps[i]);
+ncs_mem_reader_t mr;
+ncs_mem_reader_init(&mr, data, size);
+ncs_reader_t reader = ncs_reader_from_mem(&mr);
+```
+
+#### Decompression Reader
+
+Block-at-a-time Oodle decompression:
+
+```c
+ncs_decompress_reader_t dr;
+ncs_decompress_reader_init(&dr, body, body_len, expected_size);
+ncs_reader_t reader = ncs_reader_from_decompress(&dr);
+// ... use reader ...
+ncs_decompress_reader_free(&dr);
+```
+
+### Streaming Parse
+
+#### `int ncs_stream_parse(ncs_reader_t *reader, ncs_stream_result_t *result)`
+
+Parse a complete decompressed NCS payload through a reader. The reader should be positioned at the start of the payload header.
+
+```c
+ncs_stream_result_t result;
+if (ncs_stream_parse(&reader, &result) == 0) {
+    printf("Type: %s\n", result.type_name);
+    printf("Format: %s\n", result.format_code);
+    printf("Strings: %zu\n", result.strings.count);
+    printf("Records: %zu\n", result.data.count);
+    ncs_stream_result_free(&result);
 }
+```
+
+### Streaming Bit Reader
+
+For custom streaming bit-level access:
+
+```c
+ncs_stream_bit_reader_t sbr;
+ncs_stream_bit_reader_init(&sbr, reader);
+
+uint32_t val = ncs_stream_bit_reader_read(&sbr, 12);
+int has = ncs_stream_bit_reader_has_bits(&sbr, 8);
+ncs_stream_bit_reader_align(&sbr);
+```
+
+### Bit Reader Interface (vtable)
+
+Both slice and stream bit readers can be used through a common interface:
+
+```c
+ncs_bit_read_if_t rif = ncs_bit_read_if_from_slice(&slice_reader);
+// or
+ncs_bit_read_if_t rif = ncs_bit_read_if_from_stream(&stream_reader);
+
+uint32_t val = rif.read_bits(rif.ctx, 12);
+int has = rif.has_bits(rif.ctx, 8);
+```
+
+## Compression API
+
+Defined in `<ncs_compress.h>`.
+
+```c
+ncs_compress_init();
+
+// Configure Oodle provider (one of):
+ncs_compress_set_oodle_library("oo2core_9_win64.dll");
+ncs_compress_set_oodle_exec("wine /path/to/ooz.exe -d");
+
+// Check availability
+if (ncs_compress_available()) {
+    size_t out_size;
+    ncs_compress_error_t err = ncs_decompress(src, src_len, dst, dst_len, &out_size);
+}
+
+ncs_compress_cleanup();
 ```
 
 ## Bit Reader API
 
-For custom parsing of bit-packed sections:
+For direct bit-level access to binary sections:
 
-### `void ncs_bit_reader_init(ncs_bit_reader_t *reader, const uint8_t *data, size_t size)`
-
-Initialize a bit reader.
-
-**Parameters:**
-- `reader` - Pointer to bit reader structure
-- `data` - Pointer to binary data
-- `size` - Size of data in bytes
-
-### `uint32_t ncs_bit_reader_read(ncs_bit_reader_t *reader, int n_bits)`
-
-Read n bits (LSB-first) from the stream.
-
-**Parameters:**
-- `reader` - Pointer to bit reader
-- `n_bits` - Number of bits to read (1-32)
-
-**Returns:**
-- The read value
-
-**Example:**
 ```c
 ncs_bit_reader_t reader;
-ncs_bit_reader_init(&reader, ncs->data + ncs->header.binary_offset, 161);
+ncs_bit_reader_init(&reader, data, size);
 
-// Read 12-bit indices
-while (ncs_bit_reader_has_bits(&reader, 12)) {
-    uint32_t index = ncs_bit_reader_read(&reader, 12);
-    if (index < ncs->string_table.count) {
-        printf("String: %s\n", ncs->string_table.strings[index]);
-    }
-}
-```
-
-### `int ncs_bit_reader_has_bits(ncs_bit_reader_t *reader, int n_bits)`
-
-Check if n bits are available.
-
-**Returns:**
-- Non-zero if n bits are available
-- 0 otherwise
-
-### `size_t ncs_bit_reader_tell(ncs_bit_reader_t *reader)`
-
-Get current byte position.
-
-**Returns:**
-- Current byte offset in the stream
-
-## Audit API
-
-Track parsing coverage and confidence:
-
-### `void ncs_audit_record_parse(size_t offset, size_t size, ncs_confidence_t confidence, const char *label)`
-
-Record a parsed region.
-
-**Parameters:**
-- `offset` - Start offset in file
-- `size` - Number of bytes
-- `confidence` - Confidence level (HIGH, MEDIUM, LOW, VERY_LOW)
-- `label` - Description of what was parsed
-
-**Example:**
-```c
-ncs_audit_record_parse(
-    0x12b2b,
-    161,
-    NCS_CONFIDENCE_HIGH,
-    "bit-packed section"
-);
-```
-
-### `void ncs_audit_print_report(const char *filename, size_t file_size)`
-
-Print coverage audit report.
-
-**Parameters:**
-- `filename` - Optional filename for report header
-- `file_size` - Total file size
-
-**Example:**
-```c
-ncs_audit_print_report("inv0.bin", ncs->size);
+uint32_t val = ncs_bit_reader_read(&reader, 12);  // Read 12 bits LSB-first
+int bit = ncs_bit_reader_read_bit(&reader);        // Read single bit
+int has = ncs_bit_reader_has_bits(&reader, n);      // Check availability
+size_t pos = ncs_bit_reader_tell(&reader);          // Current byte position
+ncs_bit_reader_align(&reader);                      // Align to next byte
+uint32_t idx = ncs_bit_reader_read_index(&reader, table_size); // Read index sized for table
 ```
 
 ## Data Structures
 
 ### `ncs_file_t`
 
-Complete NCS file structure:
-
 ```c
 typedef struct {
-    uint8_t *data;                    // Raw file data
-    size_t size;                      // File size
-    ncs_header_t header;              // Header information
-    ncs_dependencies_t deps;          // Dependencies
-    ncs_string_table_t string_table;  // String table
-    ncs_binary_section_t binary;      // Binary section
+    uint8_t *data;               // Raw file data
+    size_t size;                 // File size
+    ncs_header_t header;         // Parsed header
+    ncs_dependencies_t deps;     // Dependencies (inv only)
+    ncs_string_table_t strings;  // String table
+    ncs_binary_t binary;         // Binary section info
 } ncs_file_t;
 ```
 
-### Confidence Levels
+### `ncs_data_t`
 
 ```c
-typedef enum {
-    NCS_CONFIDENCE_NONE = 0,
-    NCS_CONFIDENCE_VERY_LOW = 1,
-    NCS_CONFIDENCE_LOW = 2,
-    NCS_CONFIDENCE_MEDIUM = 3,
-    NCS_CONFIDENCE_HIGH = 4
-} ncs_confidence_t;
+typedef struct {
+    ncs_record_t *records;       // Decoded records
+    size_t count;                // Number of records
+    ncs_type_table_t types;      // Type table
+} ncs_data_t;
 ```
 
-## Error Handling
-
-Most functions return `NULL` or `-1` on error. Always check return values:
+### `ncs_record_t` / `ncs_entry_t` / `ncs_node_t`
 
 ```c
-ncs_file_t *ncs = ncs_load_file(path);
-if (!ncs) {
-    fprintf(stderr, "Error: Could not load %s\n", path);
-    return 1;
-}
+// Record: group of key-value entries
+typedef struct {
+    ncs_entry_t *entries;
+    size_t count;
+} ncs_record_t;
 
-if (ncs_parse_dependencies(ncs) != 0) {
-    fprintf(stderr, "Error: Failed to parse dependencies\n");
-    ncs_free(ncs);
-    return 1;
-}
+// Entry: key + opcode + node
+struct ncs_entry {
+    char *key;
+    ncs_opcode_t opcode;     // NCS_OP_END, NCS_OP_NULL, NCS_OP_NODE, NCS_OP_REF
+    ncs_node_t *node;
+};
+
+// Node: typed value (recursive)
+struct ncs_node {
+    ncs_kind_t kind;             // NCS_KIND_NULL, VALUE, ARRAY, STRUCT
+    uint8_t type_index;
+    ncs_value_flags_t value_flags;
+    ncs_value_t value;           // Union: string, asset, array, object
+};
 ```
-
-## Complete Example
-
-```c
-#include <ncs.h>
-#include <stdio.h>
-
-int main(int argc, char **argv) {
-    if (argc < 2) {
-        fprintf(stderr, "Usage: %s <file.bin>\n", argv[0]);
-        return 1;
-    }
-
-    // Load file
-    ncs_file_t *ncs = ncs_load_file(argv[1]);
-    if (!ncs) {
-        perror("Failed to load file");
-        return 1;
-    }
-
-    // Print header info
-    printf("=== NCS File Info ===\n");
-    printf("Type: %s\n", ncs->header.type_name);
-    printf("Format: %s\n", ncs->header.format_code);
-    printf("Strings: %zu\n", ncs->string_table.count);
-    printf("Dependencies: %zu\n", ncs->deps.count);
-
-    // Print first 10 strings
-    printf("\n=== First 10 Strings ===\n");
-    size_t limit = ncs->string_table.count < 10 ? ncs->string_table.count : 10;
-    for (size_t i = 0; i < limit; i++) {
-        printf("[%zu] %s\n", i, ncs->string_table.strings[i]);
-    }
-
-    // Print dependencies
-    if (ncs->deps.count > 0) {
-        printf("\n=== Dependencies ===\n");
-        for (size_t i = 0; i < ncs->deps.count; i++) {
-            printf("  - %s\n", ncs->deps.deps[i]);
-        }
-    }
-
-    // Print audit report
-    printf("\n=== Parse Coverage ===\n");
-    ncs_audit_print_report(argv[1], ncs->size);
-
-    // Cleanup
-    ncs_free(ncs);
-    return 0;
-}
-```
-
-Compile and run:
-
-```bash
-gcc -o ncs_info ncs_info.c -lncs
-./ncs_info Nexus-Data-inv0.bin
-```
-
-## Thread Safety
-
-The library is **not thread-safe** by default. Do not share `ncs_file_t` pointers between threads without external synchronization.
-
-Safe usage:
-- One `ncs_file_t` per thread
-- External mutex if sharing required
 
 ## Memory Management
 
-- All returned strings are owned by the `ncs_file_t` structure
-- Do not `free()` individual strings
-- Call `ncs_free()` exactly once per loaded file
-- Do not use any pointers after calling `ncs_free()`
+- `ncs_free(ncs)` — free a loaded file
+- `ncs_free_data(data)` — free decoded data
+- `ncs_free_node(node)` — free a single node
+- `ncs_free_record(record)` — free a record's entries
+- `ncs_stream_result_free(result)` — free streaming parse result
+- `ncs_decompress_reader_free(dr)` — free decompression reader
 
-## Limitations
+All returned strings are owned by their parent structure. Do not free them individually.
 
-- Maximum file size: System memory dependent
-- String table: Up to `SIZE_MAX` strings
-- Bit reader: Up to 32 bits per read
-- No streaming support (entire file loaded into memory)
+## Error Handling
+
+Most functions return `0` on success, `-1` on error. Pointer-returning functions return `NULL` on error.
+
+## Thread Safety
+
+The library is not thread-safe. Use one `ncs_file_t` per thread, or synchronize externally.
 
 ## Further Reading
 
 - [BUILD.md](BUILD.md) - Build instructions
-- [BINARY_SECTION_FINDINGS.md](BINARY_SECTION_FINDINGS.md) - Format details
-- [CONTRIBUTING.md](../CONTRIBUTING.md) - Development guidelines
+- [EXAMPLES.md](EXAMPLES.md) - Code examples
+- [BINARY_SECTION_FINDINGS.md](BINARY_SECTION_FINDINGS.md) - Format research notes

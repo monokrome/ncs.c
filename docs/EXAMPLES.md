@@ -2,12 +2,10 @@
 
 ## Example 1: Basic File Parsing
 
-Parse an NCS file and display basic information:
-
 ```c
 #include <ncs.h>
+#include <ncs_compress.h>
 #include <stdio.h>
-#include <stdlib.h>
 
 int main(int argc, char **argv) {
     if (argc < 2) {
@@ -15,46 +13,37 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    // Load the NCS file
-    ncs_file_t *ncs = ncs_load_file(argv[1]);
+    ncs_compress_init();
+
+    ncs_file_t *ncs = ncs_load(argv[1]);
     if (!ncs) {
         fprintf(stderr, "Error: Failed to load %s\n", argv[1]);
         return 1;
     }
 
-    // Display basic information
-    printf("=== NCS File Information ===\n");
-    printf("File: %s\n", argv[1]);
-    printf("Size: %zu bytes\n", ncs->size);
-    printf("Type: %s\n", ncs->header.type_name);
-    printf("Format Code: %s\n", ncs->header.format_code);
-    printf("String Count: %zu\n", ncs->string_table.count);
-
-    if (ncs->deps.count > 0) {
-        printf("Dependencies: %zu\n", ncs->deps.count);
-        for (size_t i = 0; i < ncs->deps.count; i++) {
-            printf("  [%zu] %s\n", i, ncs->deps.deps[i]);
-        }
+    if (ncs_parse_header(ncs) != 0) {
+        fprintf(stderr, "Error: Failed to parse header\n");
+        ncs_free(ncs);
+        return 1;
     }
 
-    // Cleanup
+    ncs_parse_strings(ncs, 0);
+
+    printf("Type: %s\n", ncs->header.type_name);
+    printf("Format: %s\n", ncs->header.format_code);
+    printf("Strings: %zu\n", ncs->strings.count);
+
     ncs_free(ncs);
+    ncs_compress_cleanup();
     return 0;
 }
 ```
 
-**Build:**
-```bash
-gcc example1.c -lncs -o example1
-./example1 Nexus-Data-inv0.bin
-```
-
-## Example 2: String Table Iteration
-
-Iterate over all strings in the string table:
+## Example 2: String Table Search
 
 ```c
 #include <ncs.h>
+#include <ncs_compress.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -64,353 +53,173 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    ncs_file_t *ncs = ncs_load_file(argv[1]);
-    if (!ncs) {
-        fprintf(stderr, "Error: Failed to load file\n");
-        return 1;
-    }
+    ncs_compress_init();
+
+    ncs_file_t *ncs = ncs_load(argv[1]);
+    if (!ncs) return 1;
+    ncs_parse_header(ncs);
+    ncs_parse_strings(ncs, 0);
 
     const char *search = (argc > 2) ? argv[2] : NULL;
     size_t found = 0;
 
-    // Iterate over all strings
-    for (size_t i = 0; i < ncs->string_table.count; i++) {
-        const char *str = ncs->string_table.strings[i];
-
-        // If search term provided, filter results
-        if (search == NULL || strstr(str, search) != NULL) {
+    for (size_t i = 0; i < ncs->strings.count; i++) {
+        const char *str = ncs->strings.strings[i];
+        if (!search || strstr(str, search)) {
             printf("[%5zu] %s\n", i, str);
             found++;
         }
     }
 
-    if (search) {
-        printf("\nFound %zu strings matching '%s'\n", found, search);
-    } else {
-        printf("\nTotal strings: %zu\n", found);
-    }
+    printf("\n%zu strings %s\n", found, search ? "matched" : "total");
 
     ncs_free(ncs);
+    ncs_compress_cleanup();
     return 0;
 }
 ```
 
-**Usage:**
-```bash
-# List all strings
-./example2 Nexus-Data-inv0.bin
-
-# Search for specific strings
-./example2 Nexus-Data-inv0.bin "ammo"
-./example2 Nexus-Data-inv0.bin "firmware"
-```
-
-## Example 3: Bit-Packed Section Reader
-
-Read and decode the bit-packed section:
+## Example 3: Full Decode
 
 ```c
 #include <ncs.h>
+#include <ncs_compress.h>
 #include <stdio.h>
 
-int main(int argc, char **argv) {
-    if (argc < 2) {
-        fprintf(stderr, "Usage: %s <file.bin>\n", argv[0]);
-        return 1;
-    }
+static void print_node(const ncs_node_t *node, int depth);
 
-    ncs_file_t *ncs = ncs_load_file(argv[1]);
-    if (!ncs) {
-        fprintf(stderr, "Error: Failed to load file\n");
-        return 1;
-    }
+static void print_indent(int depth) {
+    for (int i = 0; i < depth; i++) printf("  ");
+}
 
-    // Calculate bits needed for string indices
-    int bits_needed = 0;
-    size_t count = ncs->string_table.count;
-    while (count > 0) {
-        bits_needed++;
-        count >>= 1;
-    }
+static void print_node(const ncs_node_t *node, int depth) {
+    if (!node) return;
 
-    printf("String table: %zu strings\n", ncs->string_table.count);
-    printf("Bits needed: %d\n", bits_needed);
-    printf("\n=== Bit-Packed Section ===\n");
-
-    // Initialize bit reader at binary section start
-    ncs_bit_reader_t reader;
-    const size_t bit_packed_size = 161;  // Known size for inv0.bin
-    ncs_bit_reader_init(&reader,
-                        ncs->data + ncs->header.binary_offset,
-                        bit_packed_size);
-
-    // Read indices
-    size_t idx_count = 0;
-    while (ncs_bit_reader_has_bits(&reader, bits_needed)) {
-        uint32_t index = ncs_bit_reader_read(&reader, bits_needed);
-
-        // Validate index
-        if (index >= ncs->string_table.count) {
-            printf("[%3zu] INVALID: %u (max %zu)\n",
-                   idx_count, index, ncs->string_table.count - 1);
+    switch (node->kind) {
+        case NCS_KIND_VALUE:
+            if (node->value_flags & NCS_VFLAG_ASSET) {
+                printf("%s'%s'", node->value.asset.type_name, node->value.asset.path);
+            } else {
+                printf("\"%s\"", node->value.string ? node->value.string : "");
+            }
             break;
-        }
 
-        // Print string
-        printf("[%3zu] idx=%4u: %s\n",
-               idx_count, index, ncs->string_table.strings[index]);
-        idx_count++;
-
-        // Limit output
-        if (idx_count >= 20) {
-            printf("... (%zu more indices)\n",
-                   (bit_packed_size * 8) / bits_needed - idx_count);
+        case NCS_KIND_ARRAY:
+            printf("[\n");
+            for (size_t i = 0; i < node->value.array.count; i++) {
+                print_indent(depth + 1);
+                print_node(&node->value.array.elements[i], depth + 1);
+                printf("\n");
+            }
+            print_indent(depth);
+            printf("]");
             break;
-        }
+
+        case NCS_KIND_STRUCT:
+            printf("{\n");
+            for (size_t i = 0; i < node->value.object.count; i++) {
+                ncs_entry_t *e = &node->value.object.entries[i];
+                print_indent(depth + 1);
+                printf("%s: ", e->key);
+                print_node(e->node, depth + 1);
+                printf("\n");
+            }
+            print_indent(depth);
+            printf("}");
+            break;
+
+        default:
+            printf("null");
+            break;
     }
-
-    printf("\nDecoded %zu indices from %zu bytes\n",
-           idx_count, bit_packed_size);
-
-    ncs_free(ncs);
-    return 0;
-}
-```
-
-## Example 4: Parse Coverage Audit
-
-Generate a detailed parse coverage report:
-
-```c
-#include <ncs.h>
-#include <stdio.h>
-
-int main(int argc, char **argv) {
-    if (argc < 2) {
-        fprintf(stderr, "Usage: %s <file.bin>\n", argv[0]);
-        return 1;
-    }
-
-    ncs_file_t *ncs = ncs_load_file(argv[1]);
-    if (!ncs) {
-        fprintf(stderr, "Error: Failed to load file\n");
-        return 1;
-    }
-
-    // Record parsing regions with confidence levels
-    // (This is normally done during parsing, shown here for example)
-
-    // Header
-    ncs_audit_record_parse(0, 16, NCS_CONFIDENCE_MEDIUM,
-                           "header (2x uint64)");
-
-    // Type name
-    size_t type_len = strlen(ncs->header.type_name) + 1;
-    ncs_audit_record_parse(ncs->header.type_offset, type_len,
-                           NCS_CONFIDENCE_HIGH, "type_name");
-
-    // Format code
-    size_t fmt_len = strlen(ncs->header.format_code) + 1;
-    ncs_audit_record_parse(ncs->header.format_offset, fmt_len,
-                           NCS_CONFIDENCE_HIGH, "format_code");
-
-    // String table
-    ncs_audit_record_parse(ncs->string_table.offset,
-                           ncs->string_table.size,
-                           NCS_CONFIDENCE_HIGH,
-                           "string_table");
-
-    // Binary section
-    size_t binary_size = ncs->size - ncs->header.binary_offset;
-    ncs_audit_record_parse(ncs->header.binary_offset,
-                           binary_size,
-                           NCS_CONFIDENCE_HIGH,
-                           "binary_section");
-
-    // Print comprehensive audit report
-    printf("=== Parse Coverage Audit ===\n\n");
-    ncs_audit_print_report(argv[1], ncs->size);
-
-    ncs_free(ncs);
-    return 0;
-}
-```
-
-## Example 5: Batch Processing
-
-Process multiple NCS files in a directory:
-
-```c
-#include <ncs.h>
-#include <stdio.h>
-#include <dirent.h>
-#include <string.h>
-
-void process_file(const char *filepath) {
-    ncs_file_t *ncs = ncs_load_file(filepath);
-    if (!ncs) {
-        fprintf(stderr, "Failed to load: %s\n", filepath);
-        return;
-    }
-
-    printf("%-50s | %-10s | %-10s | %6zu strings\n",
-           filepath,
-           ncs->header.type_name,
-           ncs->header.format_code,
-           ncs->string_table.count);
-
-    ncs_free(ncs);
 }
 
 int main(int argc, char **argv) {
-    if (argc < 2) {
-        fprintf(stderr, "Usage: %s <directory>\n", argv[0]);
-        return 1;
-    }
+    if (argc < 2) return 1;
 
-    DIR *dir = opendir(argv[1]);
-    if (!dir) {
-        perror("opendir");
-        return 1;
-    }
+    ncs_compress_init();
 
-    printf("Processing NCS files in: %s\n\n", argv[1]);
-    printf("%-50s | %-10s | %-10s | %s\n",
-           "File", "Type", "Format", "Strings");
-    printf("%s\n", "-----------------------------------------------------------"
-                   "-----------------------------------");
+    ncs_file_t *ncs = ncs_load(argv[1]);
+    if (!ncs) return 1;
+    ncs_parse_header(ncs);
+    ncs_parse_strings(ncs, 0);
 
-    struct dirent *entry;
-    while ((entry = readdir(dir)) != NULL) {
-        // Skip non-.bin files
-        size_t len = strlen(entry->d_name);
-        if (len < 4 || strcmp(entry->d_name + len - 4, ".bin") != 0) {
-            continue;
+    ncs_data_t data;
+    if (ncs_decode_data(ncs, &data) == 0) {
+        printf("Types: %zu, Records: %zu\n\n", data.types.count, data.count);
+
+        for (size_t r = 0; r < data.count; r++) {
+            printf("--- Record %zu ---\n", r);
+            ncs_record_t *rec = &data.records[r];
+            for (size_t e = 0; e < rec->count; e++) {
+                printf("%s: ", rec->entries[e].key);
+                print_node(rec->entries[e].node, 0);
+                printf("\n");
+            }
         }
 
-        // Build full path
-        char filepath[1024];
-        snprintf(filepath, sizeof(filepath), "%s/%s",
-                 argv[1], entry->d_name);
-
-        process_file(filepath);
+        ncs_free_data(&data);
     }
 
-    closedir(dir);
+    ncs_free(ncs);
+    ncs_compress_cleanup();
     return 0;
 }
 ```
 
-**Build:**
-```bash
-gcc example5.c -lncs -o batch_process
-./batch_process /path/to/ncs/files/
-```
+## Example 4: Streaming Parse
 
-## Example 6: Error Handling
-
-Proper error handling pattern:
+Process data through the streaming interface:
 
 ```c
 #include <ncs.h>
+#include <ncs_stream.h>
+#include <ncs_compress.h>
 #include <stdio.h>
-#include <errno.h>
-#include <string.h>
 
 int main(int argc, char **argv) {
-    if (argc < 2) {
-        fprintf(stderr, "Usage: %s <file.bin>\n", argv[0]);
-        return 1;
+    if (argc < 2) return 1;
+
+    ncs_compress_init();
+
+    ncs_file_t *ncs = ncs_load(argv[1]);
+    if (!ncs) return 1;
+    ncs_parse_header(ncs);
+
+    size_t payload_off = ncs->header.payload_offset;
+    size_t payload_len = ncs->size - payload_off;
+
+    ncs_mem_reader_t mr;
+    ncs_mem_reader_init(&mr, ncs->data + payload_off, payload_len);
+    ncs_reader_t reader = ncs_reader_from_mem(&mr);
+
+    ncs_stream_result_t result;
+    if (ncs_stream_parse(&reader, &result) == 0) {
+        printf("Type: %s\n", result.type_name);
+        printf("Format: %s\n", result.format_code);
+        printf("Strings: %zu\n", result.strings.count);
+        printf("Types: %zu\n", result.data.types.count);
+        printf("Records: %zu\n", result.data.count);
+        ncs_stream_result_free(&result);
     }
 
-    // Attempt to load file
-    ncs_file_t *ncs = ncs_load_file(argv[1]);
-    if (!ncs) {
-        // Print system error if available
-        if (errno != 0) {
-            fprintf(stderr, "Error loading %s: %s\n",
-                    argv[1], strerror(errno));
-        } else {
-            fprintf(stderr, "Error: Failed to load %s (invalid format?)\n",
-                    argv[1]);
-        }
-        return 1;
-    }
-
-    // Validate critical fields
-    if (!ncs->header.type_name) {
-        fprintf(stderr, "Error: Missing type name\n");
-        ncs_free(ncs);
-        return 1;
-    }
-
-    if (!ncs->header.format_code) {
-        fprintf(stderr, "Error: Missing format code\n");
-        ncs_free(ncs);
-        return 1;
-    }
-
-    if (ncs->string_table.count == 0) {
-        fprintf(stderr, "Warning: No strings found\n");
-    }
-
-    // Process file
-    printf("Successfully loaded: %s\n", argv[1]);
-    printf("Type: %s\n", ncs->header.type_name);
-    printf("Format: %s\n", ncs->header.format_code);
-
-    // Always cleanup
     ncs_free(ncs);
+    ncs_compress_cleanup();
     return 0;
 }
 ```
 
-## Compiling Examples
-
-### Static Linking (Standalone)
+## Building Examples
 
 ```bash
-gcc example.c -static -lncs -o example
-```
-
-### Dynamic Linking
-
-```bash
+# Against installed library
 gcc example.c -lncs -o example
 
-# May need to set library path
-export LD_LIBRARY_PATH=/usr/local/lib:$LD_LIBRARY_PATH
-./example file.bin
-```
-
-### With CMake
-
-Create `CMakeLists.txt`:
-
-```cmake
-cmake_minimum_required(VERSION 3.10)
-project(ncs_examples C)
-
-find_library(NCS_LIB ncs)
-include_directories(/usr/local/include)
-
-add_executable(example1 example1.c)
-target_link_libraries(example1 ${NCS_LIB})
-
-add_executable(example2 example2.c)
-target_link_libraries(example2 ${NCS_LIB})
-```
-
-Then build:
-
-```bash
-mkdir build && cd build
-cmake ..
-cmake --build .
+# Against local build
+gcc -Iinclude example.c -Lbuild -lncs -o example
 ```
 
 ## Further Reading
 
 - [API.md](API.md) - Complete API reference
 - [BUILD.md](BUILD.md) - Build instructions
-- [BINARY_SECTION_FINDINGS.md](BINARY_SECTION_FINDINGS.md) - Format details
