@@ -50,9 +50,12 @@ set(LIBNCS_SOURCES
     src/ncs_compress_oodle_native.c
     src/ncs_compress_oodle_exec.c
     src/ncs_decoder.c
+    src/ncs_decompress_reader.c
     src/ncs_io.c
     src/ncs_parser.c
     src/ncs_sections.c
+    src/ncs_stream_parser.c
+    src/ncs_stream_reader.c
     src/ncs_types.c
 )
 
@@ -97,7 +100,7 @@ if(BUILD_SHARED_LIBS)
 endif()
 
 # Install compression header
-install(FILES include/ncs_compress.h
+install(FILES include/ncs_compress.h include/ncs_stream.h
         DESTINATION include)
 
 # Testing
