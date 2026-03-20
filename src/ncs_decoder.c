@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "ncs.h"
+#include "ncs_internal.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -10,7 +11,7 @@
 /* Forward declaration: free node contents without freeing the node itself */
 static void ncs_cleanup_node(ncs_node_t *node);
 
-/* String lookup helper */
+/* String lookup helper (public API) */
 const char *ncs_get_string(const ncs_file_t *ncs, uint32_t index) {
     if (!ncs || index >= ncs->strings.count) {
         return NULL;
@@ -18,10 +19,12 @@ const char *ncs_get_string(const ncs_file_t *ncs, uint32_t index) {
     return ncs->strings.strings[index];
 }
 
-/* Read string index and return the string */
-static const char *read_string(ncs_bit_reader_t *reader, const ncs_file_t *ncs) {
-    uint32_t idx = ncs_bit_reader_read_index(reader, ncs->strings.count);
-    return ncs_get_string(ncs, idx);
+/* Internal string read via abstract bit reader */
+static const char *read_string_impl(ncs_bit_read_if_t *rif,
+                                     const ncs_string_table_t *strings) {
+    uint32_t idx = rif->read_index(rif->ctx, strings->count);
+    if (idx >= strings->count) return NULL;
+    return strings->strings[idx];
 }
 
 /* Parse asset path from TypeName'value' format (FSoftObjectPath style) */
@@ -30,23 +33,19 @@ int ncs_parse_asset_path(const char *str, ncs_asset_path_t *path) {
         return -1;
     }
 
-    /* Initialize output */
     path->type_name = NULL;
     path->path = NULL;
 
-    /* Find opening quote */
     const char *quote = strchr(str, '\'');
     if (!quote) {
         return -1;
     }
 
-    /* Check for closing quote */
     size_t len = strlen(str);
     if (len < 3 || str[len - 1] != '\'') {
         return -1;
     }
 
-    /* Extract type name (before quote) */
     size_t type_len = quote - str;
     if (type_len == 0) {
         return -1;
@@ -59,8 +58,7 @@ int ncs_parse_asset_path(const char *str, ncs_asset_path_t *path) {
     memcpy(path->type_name, str, type_len);
     path->type_name[type_len] = '\0';
 
-    /* Extract path (between quotes) */
-    size_t path_len = len - type_len - 2;  /* -2 for both quotes */
+    size_t path_len = len - type_len - 2;
     path->path = malloc(path_len + 1);
     if (!path->path) {
         free(path->type_name);
@@ -73,11 +71,9 @@ int ncs_parse_asset_path(const char *str, ncs_asset_path_t *path) {
     return 0;
 }
 
-/* Check if string looks like an asset path */
 static int is_asset_path(const char *str) {
     if (!str) return 0;
 
-    /* Must have format TypeName'...' */
     const char *quote = strchr(str, '\'');
     if (!quote) return 0;
 
@@ -87,7 +83,6 @@ static int is_asset_path(const char *str) {
     return (quote > str) && (str[len - 1] == '\'');
 }
 
-/* Check if string looks like a localization hash (32 hex chars) */
 static int is_loctext_hash(const char *str) {
     if (!str) return 0;
 
@@ -105,27 +100,25 @@ static int is_loctext_hash(const char *str) {
     return 1;
 }
 
-/* Decode leaf value */
-int ncs_decode_value(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
-                     ncs_node_t *node) {
-    if (!reader || !ncs || !node) {
+/* --- Internal decode implementations using abstract bit reader --- */
+
+int ncs_decode_value_impl(ncs_bit_read_if_t *rif,
+                           const ncs_string_table_t *strings,
+                           ncs_node_t *node) {
+    if (!rif || !strings || !node) {
         return -1;
     }
 
-    /* Read string index */
-    const char *value = read_string(reader, ncs);
+    const char *value = read_string_impl(rif, strings);
     if (!value) {
         return -1;
     }
 
-    /* Detect value type and set appropriate flags */
     if (is_asset_path(value)) {
-        /* Parse as asset reference */
         if (ncs_parse_asset_path(value, &node->value.asset) == 0) {
             node->value_flags |= NCS_VFLAG_ASSET;
             return 0;
         }
-        /* Fall through to plain string if parsing fails */
     }
 
     if (is_loctext_hash(value)) {
@@ -136,7 +129,6 @@ int ncs_decode_value(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
         node->value_flags |= NCS_VFLAG_EMPTY;
     }
 
-    /* Store as plain string */
     node->value.string = strdup(value);
     if (!node->value.string) {
         return -1;
@@ -145,14 +137,14 @@ int ncs_decode_value(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
     return 0;
 }
 
-/* Decode array with sentinel-based termination */
-int ncs_decode_array(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
-                     const ncs_type_table_t *types, ncs_node_t *node) {
-    if (!reader || !ncs || !types || !node) {
+int ncs_decode_array_impl(ncs_bit_read_if_t *rif,
+                           const ncs_string_table_t *strings,
+                           const ncs_type_table_t *types,
+                           ncs_node_t *node) {
+    if (!rif || !strings || !types || !node) {
         return -1;
     }
 
-    /* Dynamic array */
     size_t capacity = 16;
     size_t count = 0;
     ncs_node_t *elements = calloc(capacity, sizeof(ncs_node_t));
@@ -160,11 +152,9 @@ int ncs_decode_array(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
         return -1;
     }
 
-    /* Read elements until sentinel bit is 0 */
-    while (ncs_bit_reader_has_bits(reader, 1) && ncs_bit_reader_read_bit(reader)) {
-        ncs_node_t *child = ncs_decode_node(reader, ncs, types);
+    while (rif->has_bits(rif->ctx, 1) && rif->read_bit(rif->ctx)) {
+        ncs_node_t *child = ncs_decode_node_impl(rif, strings, types);
         if (!child) {
-            /* Cleanup on error */
             for (size_t i = 0; i < count; i++) {
                 ncs_cleanup_node(&elements[i]);
             }
@@ -172,7 +162,6 @@ int ncs_decode_array(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
             return -1;
         }
 
-        /* Grow array if needed */
         if (count >= capacity) {
             capacity *= 2;
             ncs_node_t *new_elements = realloc(elements, capacity * sizeof(ncs_node_t));
@@ -187,7 +176,6 @@ int ncs_decode_array(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
             elements = new_elements;
         }
 
-        /* Shallow copy - child was heap allocated */
         elements[count] = *child;
         free(child);
         count++;
@@ -198,14 +186,14 @@ int ncs_decode_array(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
     return 0;
 }
 
-/* Decode struct/map with sentinel-based termination */
-int ncs_decode_struct(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
-                      const ncs_type_table_t *types, ncs_node_t *node) {
-    if (!reader || !ncs || !types || !node) {
+int ncs_decode_struct_impl(ncs_bit_read_if_t *rif,
+                            const ncs_string_table_t *strings,
+                            const ncs_type_table_t *types,
+                            ncs_node_t *node) {
+    if (!rif || !strings || !types || !node) {
         return -1;
     }
 
-    /* Dynamic entry array */
     size_t capacity = 16;
     size_t count = 0;
     ncs_entry_t *entries = calloc(capacity, sizeof(ncs_entry_t));
@@ -213,10 +201,8 @@ int ncs_decode_struct(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
         return -1;
     }
 
-    /* Read entries until sentinel bit is 0 */
-    while (ncs_bit_reader_has_bits(reader, 1) && ncs_bit_reader_read_bit(reader)) {
-        /* Read key */
-        const char *key = read_string(reader, ncs);
+    while (rif->has_bits(rif->ctx, 1) && rif->read_bit(rif->ctx)) {
+        const char *key = read_string_impl(rif, strings);
         if (!key) {
             for (size_t i = 0; i < count; i++) {
                 ncs_free_entry(&entries[i]);
@@ -225,8 +211,7 @@ int ncs_decode_struct(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
             return -1;
         }
 
-        /* Decode child node */
-        ncs_node_t *child = ncs_decode_node(reader, ncs, types);
+        ncs_node_t *child = ncs_decode_node_impl(rif, strings, types);
         if (!child) {
             for (size_t i = 0; i < count; i++) {
                 ncs_free_entry(&entries[i]);
@@ -235,7 +220,6 @@ int ncs_decode_struct(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
             return -1;
         }
 
-        /* Grow array if needed */
         if (count >= capacity) {
             capacity *= 2;
             ncs_entry_t *new_entries = realloc(entries, capacity * sizeof(ncs_entry_t));
@@ -263,31 +247,27 @@ int ncs_decode_struct(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
     return 0;
 }
 
-/* Decode a node recursively */
-ncs_node_t *ncs_decode_node(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
-                            const ncs_type_table_t *types) {
-    if (!reader || !ncs || !types) {
+ncs_node_t *ncs_decode_node_impl(ncs_bit_read_if_t *rif,
+                                  const ncs_string_table_t *strings,
+                                  const ncs_type_table_t *types) {
+    if (!rif || !strings || !types) {
         return NULL;
     }
 
-    /* Check for minimum bits needed */
     int type_bits = ncs_bits_required(types->count);
-    if (!ncs_bit_reader_has_bits(reader, type_bits)) {
+    if (!rif->has_bits(rif->ctx, type_bits)) {
         return NULL;
     }
 
-    /* 1. Read type_index */
-    uint32_t type_index = ncs_bit_reader_read(reader, type_bits);
+    uint32_t type_index = rif->read_bits(rif->ctx, type_bits);
     if (type_index >= types->count) {
         return NULL;
     }
 
-    /* 2. Get flags and kind from type table */
     uint8_t flags = types->entries[type_index].flags;
     ncs_kind_t kind = flags & 0x03;
     int has_self_key = ncs_type_has_self_key(types, (uint8_t)type_index);
 
-    /* 3. Allocate node */
     ncs_node_t *node = calloc(1, sizeof(ncs_node_t));
     if (!node) {
         return NULL;
@@ -296,31 +276,28 @@ ncs_node_t *ncs_decode_node(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
     node->type_index = (uint8_t)type_index;
     node->value_flags = NCS_VFLAG_NONE;
 
-    /* 4. Read self key if present */
     if (has_self_key) {
-        const char *self_key = read_string(reader, ncs);
+        const char *self_key = read_string_impl(rif, strings);
         if (self_key && kind == NCS_KIND_STRUCT) {
             node->value.object.self_key = strdup(self_key);
         }
     }
 
-    /* 5. Decode based on kind */
     int result = 0;
     switch (kind) {
         case NCS_KIND_NULL:
-            /* Nothing to decode */
             break;
 
         case NCS_KIND_VALUE:
-            result = ncs_decode_value(reader, ncs, node);
+            result = ncs_decode_value_impl(rif, strings, node);
             break;
 
         case NCS_KIND_ARRAY:
-            result = ncs_decode_array(reader, ncs, types, node);
+            result = ncs_decode_array_impl(rif, strings, types, node);
             break;
 
         case NCS_KIND_STRUCT:
-            result = ncs_decode_struct(reader, ncs, types, node);
+            result = ncs_decode_struct_impl(rif, strings, types, node);
             break;
     }
 
@@ -332,32 +309,28 @@ ncs_node_t *ncs_decode_node(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
     return node;
 }
 
-/* Parse a single entry (2-bit opcode + key + value) */
-int ncs_parse_entry(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
-                    const ncs_type_table_t *types, ncs_entry_t *entry) {
-    if (!reader || !ncs || !types || !entry) {
+int ncs_parse_entry_impl(ncs_bit_read_if_t *rif,
+                          const ncs_string_table_t *strings,
+                          const ncs_type_table_t *types,
+                          ncs_entry_t *entry) {
+    if (!rif || !strings || !types || !entry) {
         return -1;
     }
 
-    /* Initialize entry */
     memset(entry, 0, sizeof(ncs_entry_t));
 
-    /* Check for minimum bits */
-    if (!ncs_bit_reader_has_bits(reader, 2)) {
+    if (!rif->has_bits(rif->ctx, 2)) {
         return -1;
     }
 
-    /* 1. Read 2-bit opcode */
-    uint32_t opcode = ncs_bit_reader_read(reader, 2);
+    uint32_t opcode = rif->read_bits(rif->ctx, 2);
     entry->opcode = (ncs_opcode_t)opcode;
 
-    /* NCS_OP_END terminates the section */
     if (opcode == NCS_OP_END) {
         return 0;
     }
 
-    /* 2. Read key string */
-    const char *key = read_string(reader, ncs);
+    const char *key = read_string_impl(rif, strings);
     if (!key) {
         return -1;
     }
@@ -366,14 +339,13 @@ int ncs_parse_entry(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
         return -1;
     }
 
-    /* 3. Handle based on opcode */
     switch (entry->opcode) {
         case NCS_OP_NULL:
             entry->node = NULL;
             break;
 
         case NCS_OP_NODE:
-            entry->node = ncs_decode_node(reader, ncs, types);
+            entry->node = ncs_decode_node_impl(rif, strings, types);
             if (!entry->node) {
                 free(entry->key);
                 entry->key = NULL;
@@ -381,8 +353,7 @@ int ncs_parse_entry(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
             }
             break;
 
-        case NCS_OP_REF:
-            /* Reference - read as string value */
+        case NCS_OP_REF: {
             entry->node = calloc(1, sizeof(ncs_node_t));
             if (!entry->node) {
                 free(entry->key);
@@ -390,11 +361,12 @@ int ncs_parse_entry(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
                 return -1;
             }
             entry->node->kind = NCS_KIND_VALUE;
-            const char *ref_str = read_string(reader, ncs);
+            const char *ref_str = read_string_impl(rif, strings);
             if (ref_str) {
                 entry->node->value.string = strdup(ref_str);
             }
             break;
+        }
 
         default:
             free(entry->key);
@@ -402,13 +374,14 @@ int ncs_parse_entry(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
             return -1;
     }
 
-    return 1;  /* Entry parsed successfully */
+    return 1;
 }
 
-/* Parse a single record (entries until NCS_OP_END) */
-int ncs_parse_record(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
-                     const ncs_type_table_t *types, ncs_record_t *record) {
-    if (!reader || !ncs || !types || !record) {
+int ncs_parse_record_impl(ncs_bit_read_if_t *rif,
+                           const ncs_string_table_t *strings,
+                           const ncs_type_table_t *types,
+                           ncs_record_t *record) {
+    if (!rif || !strings || !types || !record) {
         return -1;
     }
 
@@ -421,7 +394,7 @@ int ncs_parse_record(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
 
     while (1) {
         ncs_entry_t entry = {0};
-        int result = ncs_parse_entry(reader, ncs, types, &entry);
+        int result = ncs_parse_entry_impl(rif, strings, types, &entry);
 
         if (result < 0) {
             ncs_free_record(record);
@@ -450,7 +423,44 @@ int ncs_parse_record(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
     return 0;
 }
 
-/* Decode all NCS data */
+/* --- Public API wrappers (unchanged signatures) --- */
+
+int ncs_decode_value(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
+                     ncs_node_t *node) {
+    ncs_bit_read_if_t rif = ncs_bit_read_if_from_slice(reader);
+    return ncs_decode_value_impl(&rif, &ncs->strings, node);
+}
+
+int ncs_decode_array(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
+                     const ncs_type_table_t *types, ncs_node_t *node) {
+    ncs_bit_read_if_t rif = ncs_bit_read_if_from_slice(reader);
+    return ncs_decode_array_impl(&rif, &ncs->strings, types, node);
+}
+
+int ncs_decode_struct(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
+                      const ncs_type_table_t *types, ncs_node_t *node) {
+    ncs_bit_read_if_t rif = ncs_bit_read_if_from_slice(reader);
+    return ncs_decode_struct_impl(&rif, &ncs->strings, types, node);
+}
+
+ncs_node_t *ncs_decode_node(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
+                            const ncs_type_table_t *types) {
+    ncs_bit_read_if_t rif = ncs_bit_read_if_from_slice(reader);
+    return ncs_decode_node_impl(&rif, &ncs->strings, types);
+}
+
+int ncs_parse_entry(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
+                    const ncs_type_table_t *types, ncs_entry_t *entry) {
+    ncs_bit_read_if_t rif = ncs_bit_read_if_from_slice(reader);
+    return ncs_parse_entry_impl(&rif, &ncs->strings, types, entry);
+}
+
+int ncs_parse_record(ncs_bit_reader_t *reader, const ncs_file_t *ncs,
+                     const ncs_type_table_t *types, ncs_record_t *record) {
+    ncs_bit_read_if_t rif = ncs_bit_read_if_from_slice(reader);
+    return ncs_parse_record_impl(&rif, &ncs->strings, types, record);
+}
+
 int ncs_decode_data(ncs_file_t *ncs, ncs_data_t *data) {
     if (!ncs || !data || !ncs->header.format_code) {
         return -1;
@@ -468,7 +478,9 @@ int ncs_decode_data(ncs_file_t *ncs, ncs_data_t *data) {
                         ncs->data + ncs->header.binary_offset,
                         ncs->size - ncs->header.binary_offset);
 
-    if (ncs_parse_type_table(&reader, ncs->header.format_code, &data->types) < 0) {
+    ncs_bit_read_if_t rif = ncs_bit_read_if_from_slice(&reader);
+
+    if (ncs_parse_type_table_impl(&rif, ncs->header.format_code, &data->types) < 0) {
         fprintf(stderr, "Failed to parse type table\n");
         return -1;
     }
@@ -481,9 +493,9 @@ int ncs_decode_data(ncs_file_t *ncs, ncs_data_t *data) {
     }
     data->count = 0;
 
-    while (ncs_bit_reader_has_bits(&reader, 2)) {
+    while (rif.has_bits(rif.ctx, 2)) {
         ncs_record_t record = {0};
-        if (ncs_parse_record(&reader, ncs, &data->types, &record) < 0) {
+        if (ncs_parse_record_impl(&rif, &ncs->strings, &data->types, &record) < 0) {
             ncs_free_data(data);
             return -1;
         }
@@ -511,7 +523,7 @@ int ncs_decode_data(ncs_file_t *ncs, ncs_data_t *data) {
     return 0;
 }
 
-/* Memory management functions */
+/* --- Memory management (unchanged) --- */
 
 void ncs_free_entries(ncs_entry_t *entries, size_t count) {
     if (!entries) return;
@@ -522,8 +534,6 @@ void ncs_free_entries(ncs_entry_t *entries, size_t count) {
     free(entries);
 }
 
-/* Free the contents of a node without freeing the node itself.
- * Use this for nodes stored inline (e.g., array elements). */
 static void ncs_cleanup_node(ncs_node_t *node) {
     if (!node) return;
 
