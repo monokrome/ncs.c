@@ -17,7 +17,7 @@ OBJECTS = $(SOURCES:$(SRC_DIR)/%.c=$(BUILD_DIR)/%.o)
 TARGET = ncs
 
 # Dependencies
-DEPS = $(INC_DIR)/ncs.h $(INC_DIR)/ncs_compress.h
+DEPS = $(INC_DIR)/ncs.h $(INC_DIR)/ncs_compress.h $(INC_DIR)/ncs_stream.h
 
 .PHONY: all clean debug release help
 

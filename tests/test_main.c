@@ -5,6 +5,7 @@
 #include "test_bit_reader.c"
 #include "test_compress.c"
 #include "test_strings.c"
+#include "test_stream.c"
 
 int main(void) {
     printf("NCS Library Test Suite\n");
@@ -17,6 +18,7 @@ int main(void) {
     run_bit_reader_tests();
     run_compress_tests();
     run_strings_tests();
+    run_stream_tests();
 
     /* Cleanup */
     ncs_compress_cleanup();
