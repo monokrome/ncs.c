@@ -13,30 +13,21 @@ static uint32_t read_be32(const uint8_t *p) {
            ((uint32_t)p[2] << 8) | p[3];
 }
 
+static size_t block_expected_size(const ncs_decompress_reader_t *dr) {
+    size_t remaining = dr->total_expected - dr->total_produced;
+    return remaining < OODLE_BLOCK_SIZE ? remaining : OODLE_BLOCK_SIZE;
+}
+
 static int load_next_block(ncs_decompress_reader_t *dr) {
-    if (dr->next_block >= dr->block_count) {
-        return 0;
-    }
+    if (dr->next_block >= dr->block_count) return 0;
 
-    uint32_t block_csize = dr->block_csizes[dr->next_block];
-
-    size_t expected_dsize = OODLE_BLOCK_SIZE;
-    if (dr->total_produced + expected_dsize > dr->total_expected) {
-        expected_dsize = dr->total_expected - dr->total_produced;
-    }
-
-    if (!dr->buffer) {
-        dr->buffer = malloc(OODLE_BLOCK_SIZE);
-        if (!dr->buffer) return -1;
-    }
+    uint32_t csize = dr->block_csizes[dr->next_block];
+    size_t dsize = block_expected_size(dr);
 
     size_t out_size = 0;
     ncs_compress_error_t err = ncs_decompress(
-        dr->block_ptr, block_csize,
-        dr->buffer, expected_dsize,
-        &out_size
+        dr->block_ptr, csize, dr->buffer, dsize, &out_size
     );
-
     if (err != NCS_COMPRESS_OK) {
         fprintf(stderr, "Streaming decompress block %zu failed: %s\n",
                 dr->next_block, ncs_compress_error_string(err));
@@ -46,9 +37,8 @@ static int load_next_block(ncs_decompress_reader_t *dr) {
     dr->buf_len = out_size;
     dr->buf_pos = 0;
     dr->total_produced += out_size;
-    dr->block_ptr += block_csize;
+    dr->block_ptr += csize;
     dr->next_block++;
-
     return 1;
 }
 
@@ -96,68 +86,75 @@ static const uint8_t *find_oodle_header(const uint8_t *data, size_t len) {
     return NULL;
 }
 
+static int parse_block_sizes(const uint8_t *body, size_t body_len,
+                             uint32_t **out_sizes, size_t *out_count) {
+    uint8_t count = 1;
+    if (body_len > 0x10) {
+        count = body[0x0F];
+        if (count == 0) count = 1;
+    }
+
+    uint32_t *sizes = calloc(count, sizeof(uint32_t));
+    if (!sizes) return -1;
+
+    for (size_t i = 0; i < count; i++) {
+        if (0x40 + (i + 1) * 4 > body_len) {
+            free(sizes);
+            return -1;
+        }
+        sizes[i] = read_be32(body + 0x40 + i * 4);
+    }
+
+    *out_sizes = sizes;
+    *out_count = count;
+    return 0;
+}
+
+static const uint8_t *find_oodle_start(const uint8_t *body, size_t body_len,
+                                        const uint32_t *block_csizes, size_t block_count) {
+    size_t total_compressed = 0;
+    for (size_t i = 0; i < block_count; i++) {
+        total_compressed += block_csizes[i];
+    }
+
+    if (total_compressed >= body_len) return NULL;
+
+    size_t header_size = body_len - total_compressed;
+    const uint8_t *candidate = body + header_size;
+    const uint8_t *verified = find_oodle_header(candidate, body_len - header_size);
+
+    if (verified == candidate) return verified;
+
+    return find_oodle_header(body, body_len);
+}
+
 int ncs_decompress_reader_init(ncs_decompress_reader_t *dr,
                                 const uint8_t *body, size_t body_len,
                                 size_t expected_decompressed) {
-    if (!dr || !body || body_len < 0x41) {
-        return -1;
-    }
+    if (!dr || !body || body_len < 0x41) return -1;
 
     memset(dr, 0, sizeof(*dr));
     dr->total_expected = expected_decompressed;
 
-    /* Read block count from internal header */
-    uint8_t block_count = 1;
-    if (body_len > 0x10) {
-        block_count = body[0x0F];
-        if (block_count == 0) block_count = 1;
-    }
-
-    dr->block_count = block_count;
-    dr->block_csizes = calloc(block_count, sizeof(uint32_t));
-    if (!dr->block_csizes) return -1;
-
-    /* Read block compressed sizes from offset 0x40 */
-    for (size_t i = 0; i < block_count; i++) {
-        if (0x40 + (i + 1) * 4 > body_len) {
-            free(dr->block_csizes);
-            dr->block_csizes = NULL;
-            return -1;
-        }
-        dr->block_csizes[i] = read_be32(body + 0x40 + i * 4);
-    }
-
-    /* Calculate total compressed size to find Oodle data start */
-    size_t total_compressed = 0;
-    for (size_t i = 0; i < block_count; i++) {
-        total_compressed += dr->block_csizes[i];
-    }
-
-    size_t internal_header_size = body_len - total_compressed;
-    if (internal_header_size >= body_len) {
-        free(dr->block_csizes);
-        dr->block_csizes = NULL;
+    if (parse_block_sizes(body, body_len, &dr->block_csizes, &dr->block_count) < 0) {
         return -1;
     }
 
-    const uint8_t *oodle_start = body + internal_header_size;
-    size_t remaining = body_len - internal_header_size;
-
-    /* Verify we found a valid Oodle header */
-    const uint8_t *verified = find_oodle_header(oodle_start, remaining);
-    if (verified != oodle_start) {
-        /* Fall back to scanning */
-        verified = find_oodle_header(body, body_len);
-        if (!verified) {
-            fprintf(stderr, "Streaming decompress: no Oodle header found\n");
-            free(dr->block_csizes);
-            dr->block_csizes = NULL;
-            return -1;
-        }
-        oodle_start = verified;
+    const uint8_t *start = find_oodle_start(body, body_len,
+                                             dr->block_csizes, dr->block_count);
+    if (!start) {
+        fprintf(stderr, "Streaming decompress: no Oodle header found\n");
+        ncs_decompress_reader_free(dr);
+        return -1;
     }
 
-    dr->block_ptr = oodle_start;
+    dr->block_ptr = start;
+    dr->buffer = malloc(OODLE_BLOCK_SIZE);
+    if (!dr->buffer) {
+        ncs_decompress_reader_free(dr);
+        return -1;
+    }
+
     return 0;
 }
 
