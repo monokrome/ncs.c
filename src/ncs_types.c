@@ -1,6 +1,7 @@
 /* Type table parser for NCS binary sections */
 
 #include "ncs.h"
+#include "ncs_internal.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -14,10 +15,10 @@
  *   Bit 7: has_self_key flag
  */
 
-/* Parse type table from bit reader */
-int ncs_parse_type_table(ncs_bit_reader_t *reader, const char *format_code,
-                         ncs_type_table_t *table) {
-    if (!reader || !format_code || !table) {
+/* Internal implementation using abstract bit reader */
+int ncs_parse_type_table_impl(ncs_bit_read_if_t *rif, const char *format_code,
+                               ncs_type_table_t *table) {
+    if (!rif || !format_code || !table) {
         return -1;
     }
 
@@ -26,17 +27,15 @@ int ncs_parse_type_table(ncs_bit_reader_t *reader, const char *format_code,
         return -1;
     }
 
-    /* Read type index count (16 bits) */
-    if (!ncs_bit_reader_has_bits(reader, 16)) {
+    if (!rif->has_bits(rif->ctx, 16)) {
         return -1;
     }
-    uint32_t type_count = ncs_bit_reader_read(reader, 16);
+    uint32_t type_count = rif->read_bits(rif->ctx, 16);
 
     if (type_count == 0 || type_count > 65535) {
         return -1;
     }
 
-    /* Allocate type entries */
     table->entries = calloc(type_count, sizeof(ncs_type_entry_t));
     if (!table->entries) {
         return -1;
@@ -44,33 +43,36 @@ int ncs_parse_type_table(ncs_bit_reader_t *reader, const char *format_code,
     table->count = type_count;
     table->code_count = code_count;
 
-    /* Read bit matrix: type_count rows × code_count columns */
     for (size_t row = 0; row < type_count; row++) {
         uint64_t mask = 0;
 
-        /* Check we have enough bits for this row */
-        if (!ncs_bit_reader_has_bits(reader, (int)code_count)) {
+        if (!rif->has_bits(rif->ctx, (int)code_count)) {
             ncs_free_type_table(table);
             return -1;
         }
 
-        /* Read one bit per column */
         for (size_t col = 0; col < code_count; col++) {
-            if (ncs_bit_reader_read_bit(reader)) {
+            if (rif->read_bit(rif->ctx)) {
                 mask |= (1ULL << col);
             }
         }
         table->entries[row].code_mask = mask;
 
-        /* Read flags byte (contains kind and has_self_key) */
-        if (!ncs_bit_reader_has_bits(reader, 8)) {
+        if (!rif->has_bits(rif->ctx, 8)) {
             ncs_free_type_table(table);
             return -1;
         }
-        table->entries[row].flags = (uint8_t)ncs_bit_reader_read(reader, 8);
+        table->entries[row].flags = (uint8_t)rif->read_bits(rif->ctx, 8);
     }
 
     return 0;
+}
+
+/* Public API wrapper (unchanged signature) */
+int ncs_parse_type_table(ncs_bit_reader_t *reader, const char *format_code,
+                         ncs_type_table_t *table) {
+    ncs_bit_read_if_t rif = ncs_bit_read_if_from_slice(reader);
+    return ncs_parse_type_table_impl(&rif, format_code, table);
 }
 
 /* Free type table */
@@ -94,6 +96,5 @@ int ncs_type_has_self_key(const ncs_type_table_t *table, uint8_t type_index) {
     uint8_t flags = table->entries[type_index].flags;
     ncs_kind_t kind = flags & 0x03;
 
-    /* Has self key if kind is STRUCT or if flag bit 0x80 is set */
     return (kind == NCS_KIND_STRUCT) || ((flags & 0x80) != 0);
 }
